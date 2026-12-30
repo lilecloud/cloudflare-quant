@@ -84,6 +84,72 @@ export async function fetchCSIndexData(code: string, fullHistory: boolean = fals
   }
 }
 
+/**
+ * 拉取指数日频收盘价（用于反推股息率：全收益指数相对价格指数的累计差）。
+ * startDate 形如 "2024-01-01"。返回 Map<日期"YYYYMMDD", 收盘价>
+ */
+export async function fetchCSIndexCloseMapFrom(code: string, startDate: string): Promise<Map<string, number>> {
+  const url = `${CSINDEX_URL}?indexCode=${code}&startDate=${startDate}&endDate=${todayStr()}`;
+  try {
+    const res = await fetchCached(url, 86400);
+    if (!res.ok) return new Map();
+    const json: any = await res.json();
+    const map = new Map<string, number>();
+    for (const row of json?.data ?? []) {
+      const c = parseFloat(row.close);
+      if (!isNaN(c) && c > 0) map.set(String(row.tradeDate), c);
+    }
+    return map;
+  } catch (e: any) {
+    console.error(`csindex close ${code} error:`, e.message);
+    return new Map();
+  }
+}
+
+export interface CloseItem {
+  d: string; // "20250101"
+  c: number; // 收盘价
+}
+
+const CLOSE_PREFIX = 'close:';
+
+async function loadCloseHistory(kv: KVNamespace, code: string): Promise<CloseItem[]> {
+  const raw = await kv.get(CLOSE_PREFIX + code);
+  return raw ? JSON.parse(raw) : [];
+}
+
+async function saveCloseHistory(kv: KVNamespace, code: string, items: CloseItem[]): Promise<void> {
+  await kv.put(CLOSE_PREFIX + code, JSON.stringify(items));
+}
+
+/**
+ * 增量刷新并持久化指数收盘价日频历史到 KV（供利差分位反推股息率）：
+ * 首次（KV 空）拉约 12 年全量；之后从 KV 最后一条日期续拉（重叠去重，无断档）。
+ */
+export async function refreshCloseHistory(kv: KVNamespace, code: string): Promise<CloseItem[]> {
+  const existing = await loadCloseHistory(kv, code);
+  let startDate: string;
+  if (existing.length === 0) {
+    startDate = daysAgoStr(4380); // 约 12 年（留出 12 月股息率 warmup 后仍有约 11 年利差样本）
+  } else {
+    const last = existing[existing.length - 1].d; // "20250101"
+    startDate = `${last.slice(0, 4)}-${last.slice(4, 6)}-${last.slice(6, 8)}`;
+  }
+  const incoming = await fetchCSIndexCloseMapFrom(code, startDate);
+
+  const mergedMap = new Map<string, number>();
+  for (const it of existing) mergedMap.set(it.d, it.c);
+  for (const [d, c] of incoming) mergedMap.set(d, c);
+  const merged = Array.from(mergedMap.entries())
+    .map(([d, c]) => ({ d, c }))
+    .sort((a, b) => a.d.localeCompare(b.d));
+
+  if (merged.length > existing.length) {
+    await saveCloseHistory(kv, code, merged);
+  }
+  return merged;
+}
+
 // 从 indicator.xls 获取指数最近估值（市盈率/股息率）
 // 文件仅含最近 20 个交易日，仅用于展示当前股息率等指标
 export async function fetchIndicator(

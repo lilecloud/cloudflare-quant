@@ -26,7 +26,8 @@ function formatDetail(it) {
   if (d.dividendYield != null) p.push(`股息率 ${d.dividendYield}%`);
   if (d.treasuryYield != null) p.push(`国债 ${d.treasuryYield}%`);
   if (d.spread != null) p.push(`利差 ${d.spread}`);
-  if (d.percentile != null) p.push(`百分位 ${d.percentile}%`);
+  if (d.percentile != null) p.push(`分位 ${d.percentile}%`);
+  if (d.targetWeight != null) p.push(`目标红利仓位 ${Math.round(d.targetWeight * 100)}%`);
   if (d.erp != null) p.push(`ERP ${d.erp}%`);
   if (d.pe != null) p.push(`PE ${d.pe}`);
   if (d.historyDays != null) p.push(`${d.historyDays}天样本`);
@@ -72,6 +73,14 @@ const RULE_DOCS = {
     threshold: '一般股息率 > 4% 被认为有配置价值；< 3% 时吸引力明显下降。',
     caution: '高股息率可能来自股价下跌（价值陷阱），需结合盈利稳定性与分红持续性判断。',
   },
+  dividend_spread_percentile: {
+    category: '红利 / 股债性价比',
+    what: '中证红利「股债利差」（股息率 − 10Y国债收益率）在过去约 10 年历史中的百分位，衡量红利相对历史是贵还是便宜。',
+    formula: '利差 = 中证红利股息率(%) − 中国10年期国债收益率(%)；分位 = 历史中 ≤ 当前利差的天数 ÷ 总天数 × 100',
+    howto: '分位越高越该买入（红利相对债券越便宜）。分位 ≥ 60% 偏便宜（BUY），≤ 40% 偏贵（SELL），中间 HOLD。',
+    threshold: '分档 → 目标红利仓位：≥80% → 80%；60~80% → 65%；40~60% → 50%；20~40% → 35%；<20% → 20%。',
+    caution: '分位低≠一定涨，只是「相对历史便宜」；这是慢变量，适合月频调仓，不适合预测短期涨跌。',
+  },
   pe_percentile: {
     category: '估值',
     what: '当前市盈率（PE）在过去约 10 年历史中所处的百分位，反映相对历史是贵还是便宜。',
@@ -84,6 +93,7 @@ const RULE_DOCS = {
 
 function getRuleDoc(rule) {
   const ind = String(rule && rule.indicator || '');
+  if (ind.startsWith('dividend_spread_percentile')) return RULE_DOCS.dividend_spread_percentile;
   if (ind.startsWith('dividend_spread')) return RULE_DOCS.dividend_spread;
   if (ind === 'erp_csi300' || ind.startsWith('erp')) return RULE_DOCS.erp;
   if (ind.startsWith('dividend_yield')) return RULE_DOCS.dividend;

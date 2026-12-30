@@ -21,8 +21,24 @@ export default {
     }
   },
 
-  /** 健康检查（手动访问这个 Worker 只会返回 ok，页面在 Pages） */
-  async fetch(): Promise<Response> {
+  /** 手动触发入口 + 健康检查 */
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    // 手动触发一次监控计算（等价于 cron；GET /__run）
+    if (url.pathname === '/__run') {
+      try {
+        const { items, changedEvents } = await runMonitor(env);
+        const summary = items.map((i) => ({ name: i.name, value: i.value, signal: i.signal, detail: i.detail, reason: i.reason }));
+        return new Response(JSON.stringify({ ok: true, changed: changedEvents.length, items: summary }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      } catch (e: any) {
+        return new Response(JSON.stringify({ ok: false, error: e.message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
     return new Response('quant cron worker ok', { status: 200 });
   },
 };

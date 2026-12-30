@@ -10,12 +10,12 @@ export interface Rule {
   sellThreshold: number;
 }
 
-// 默认 4 条规则（与页面 / 历史 Python 版一致）
+// 默认规则（与页面一致；仅保留中证红利相关）
+// 注：div_spread_000922 阈值已按回测优化（2.5/1.0 → 1.0/0.5，2016-2026 回测约 7.6%/年）
+// 股息率已内嵌于利差(=股息率−国债)与利差分位，故不再单列股息率规则
 export const DEFAULT_RULES: Rule[] = [
-  { id: 'div_spread_000922', name: '中证红利股息率−10Y国债利差', enabled: true, indicator: 'dividend_spread_000922', direction: 'high', buyThreshold: 2.5, sellThreshold: 1.0 },
-  { id: 'div_H30269', name: '红利低波股息率', enabled: true, indicator: 'dividend_yield_H30269', direction: 'high', buyThreshold: 4.5, sellThreshold: 3.0 },
-  { id: 'pe_000300', name: '沪深300 PE百分位', enabled: true, indicator: 'pe_percentile_000300', direction: 'low', buyThreshold: 30, sellThreshold: 80 },
-  { id: 'div_000922', name: '中证红利股息率', enabled: true, indicator: 'dividend_yield_000922', direction: 'high', buyThreshold: 5.0, sellThreshold: 3.5 },
+  { id: 'div_spread_000922', name: '中证红利股息率−10Y国债利差', enabled: true, indicator: 'dividend_spread_000922', direction: 'high', buyThreshold: 1.0, sellThreshold: 0.5 },
+  { id: 'div_spread_pct_000922', name: '中证红利股债利差10年分位', enabled: true, indicator: 'dividend_spread_percentile_000922', direction: 'high', buyThreshold: 60, sellThreshold: 40 },
 ];
 
 export type Signal = 'BUY' | 'HOLD' | 'SELL';

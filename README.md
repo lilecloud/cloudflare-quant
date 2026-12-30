@@ -48,11 +48,10 @@ AGENTS.md
 |---|---|
 | `GET /api/analyze?code=600000` | 个股分析（⚠️ 可能 502） |
 | `GET /api/indexes` | 16 个指数估值 |
-| `GET /api/rules` | 规则数组（空则返回默认 4 条） |
+| `GET /api/rules` | 规则数组（空则返回默认 2 条） |
 | `PUT /api/rules` | 覆盖保存规则 |
 | `GET /api/results` | 最新结果（含 `detail` 底层数据、`reason` 命中原因）+ 信号历史 |
-| `GET /api/test-email` | 手动发测试邮件（需配 `RESEND_API_KEY`） |
-| `GET /api/run-monitor` | 手动触发一次计算 |
+| `GET https://quant.lile-0126.workers.dev/__run` | 手动触发一次监控计算（worker 入口，国内需代理） |
 
 ## 指标 / 规则 / 信号
 
@@ -62,20 +61,19 @@ AGENTS.md
 | `pe_percentile_<code>` | 指数 PE 十年历史百分位（0–100） | csindex |
 | `dividend_yield_<code>` | 指数最新股息率(%) | csindex indicator.xls |
 | `dividend_spread_<code>` | 股息率 − 10Y国债收益率（百分点） | csindex + 东财国债 |
+| `dividend_spread_percentile_<code>` | 股债利差 10 年分位（股息率由全收益/价格指数反推） | csindex 全收益+价格 + 东财国债 |
 
 - `direction: high`：值 ≥ buyThreshold → BUY；值 ≤ sellThreshold → SELL；中间 HOLD。
 - `direction: low`：值 ≤ buyThreshold → BUY；值 ≥ sellThreshold → SELL；中间 HOLD。
-- **股息率利差硬门槛**：`dividend_spread_*` 必须「股息率 > 国债利率」（差值 > 0）才允许 BUY。
+- **股息率利差硬门槛**：`dividend_spread_*`（不含 `dividend_spread_percentile_*`）必须「股息率 > 国债利率」（差值 > 0）才允许 BUY。
 - 只在信号变化时写 `signal_log` + 发邮件。
 
 默认规则：
 
 | 规则 | indicator | 方向 | BUY | SELL |
 |---|---|---|---|---|
-| 中证红利股息率−10Y国债利差 | `dividend_spread_000922` | high | ≥ 2.5（且股息率 > 国债） | ≤ 1 |
-| 红利低波股息率 | `dividend_yield_H30269` | high | ≥ 4.5 | ≤ 3.0 |
-| 沪深300 PE百分位 | `pe_percentile_000300` | low | ≤ 30 | ≥ 80 |
-| 中证红利股息率 | `dividend_yield_000922` | high | ≥ 5.0 | ≤ 3.5 |
+| 中证红利股息率−10Y国债利差 | `dividend_spread_000922` | high | ≥ 1.0（且股息率 > 国债） | ≤ 0.5 |
+| 中证红利股债利差10年分位 | `dividend_spread_percentile_000922` | high | ≥ 60 | ≤ 40 |
 
 ## 结果数据（KV `results`）
 

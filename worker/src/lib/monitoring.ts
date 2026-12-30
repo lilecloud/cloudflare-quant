@@ -1,6 +1,7 @@
 // 信号监控主流程（JS 版，替代 Python 的 monitor.py）
 import { refreshAndGet, calcPercentile, fetchIndicator } from './csindex';
 import { fetchTreasury10Y } from './treasury';
+import { computeSpreadPercentile } from './spread';
 import { DEFAULT_RULES, applyRule, Rule, Signal } from './rules';
 import { sendAlertEmail, NotifyEnv } from './notify';
 
@@ -43,6 +44,22 @@ async function computeIndicator(kv: KVNamespace, indicator: string): Promise<Ind
     if (!pe || ty == null) throw new Error('沪深300 PE 或国债数据获取失败');
     const erp = Math.round(((1 / pe) * 100 - ty) * 1000) / 1000;
     return { value: erp, detail: { pe, treasuryYield: ty, erp } };
+  }
+  if (indicator.startsWith('dividend_spread_percentile_')) {
+    const code = indicator.slice('dividend_spread_percentile_'.length);
+    const r = await computeSpreadPercentile(kv, code);
+    if (r.percentile == null || r.spread == null) throw new Error(`利差分位数据不足（样本 ${r.historyDays} 天）`);
+    return {
+      value: r.percentile,
+      detail: {
+        dividendYield: r.dividendYield,
+        treasuryYield: r.treasuryYield,
+        spread: r.spread,
+        percentile: r.percentile,
+        targetWeight: r.targetWeight,
+        historyDays: r.historyDays,
+      },
+    };
   }
   if (indicator.startsWith('dividend_spread_')) {
     const code = indicator.slice('dividend_spread_'.length);
@@ -117,8 +134,8 @@ export async function runMonitor(env: { MONITOR_KV: KVNamespace } & NotifyEnv): 
       const { value, detail } = await computeIndicator(kv, rule.indicator);
       let signal: Signal = applyRule(rule, value);
       let message = '';
-      // 股息率利差硬门槛：股息率必须 > 国债利率（差值 > 0）才允许 BUY
-      if (rule.indicator.startsWith('dividend_spread_') && signal === 'BUY' && !(value > 0)) {
+      // 股息率利差硬门槛：股息率必须 > 国债利率（差值 > 0）才允许 BUY（仅对纯利差规则，不含分位规则）
+      if (rule.indicator.startsWith('dividend_spread_') && !rule.indicator.startsWith('dividend_spread_percentile_') && signal === 'BUY' && !(value > 0)) {
         signal = 'HOLD';
         message = `差值 ${value} ≤ 0：股息率不高于国债利率，不买入`;
       }
