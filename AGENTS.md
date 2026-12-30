@@ -101,9 +101,16 @@ worker/
 
 ## 邮件通知
 
-- 唯一发送出口是 `core/src/notify/send.ts` 的 `sendEmail`（Resend HTTP API）；信号汇总邮件由 `notify/signal.ts` 的 `sendAlertEmail` 组装模板；五腿邮件是纯文本，经 outbox 排队。
+- 唯一发送出口是 `core/src/notify/send.ts` 的 `sendEmail`（Resend HTTP API）；信号汇总邮件由 `notify/signal.ts` 的 `sendAlertEmail` 组装模板；五腿邮件经 outbox 排队。
+- **正文一律 HTML + 纯文本双份**（multipart/alternative）：`html` 给支持排版的客户端，`text` 兜底给纯文本客户端与反垃圾策略。五腿的 text 仍由策略层 `formatEmail` 产出，HTML 由 `notify/templates.ts` 渲染。
+- 排版原语在 `core/src/notify/layout.ts`（`emailShell` / `headline` / `statGrid` / `dataTable` / `deviationBar` / `callout` / `bulletList` / `emailFooter`）。**邮件客户端约束**：布局只用 table（不用 flex/grid/position）、样式内联、不引外部字体与图片、显式声明 light color-scheme 防深色模式反色。`<style>` 里只放 ≤520px 的移动端微调。
+- 颜色语义：**买入红 `#d92d20` / 卖出绿 `#067647` / 不动或停作灰 `#475569` / 注意橙 `#b54708`**。溢价 >4%「本月不买」属停作，必须用灰，不能用绿（绿会被读成好消息）。
+- 窄屏用 `hideOnSmall` 隐藏次要列（持仓表隐藏「市值」、下单表隐藏「参考价」），保留「当前/目标/偏离」决策列。改表格列数后必须复核 342px 可用宽度（390 视口 − 20 页边距 − 28 卡片内边距）内不溢出。
+- **`sendFiveEtfEmail(subject, text, env, html?)` 的参数顺序不可改**：对拍桩 `worker/test/parity/stubs/notify.mjs` 按 `(subject, text)` 签名替换，且 `state.mjs` 只断言 subject 文案，故邮件标题字符串也不要随意改。
 - outbox（`core/src/notify/outbox.ts`）：先写 `mail:pending:<eventKey>`，发送成功才写 `mail:sent:<eventKey>`（TTL 400 天）并删待发，保证中途失败不丢信、同一事件永不重复发。
 - secret：`RESEND_API_KEY`（`cd worker && npx wrangler secret put RESEND_API_KEY`）；vars：`ALERT_TO` / `ALERT_FROM`。
+- 邮件里的页面链接**不带口令**（`?k=` 绝不写进邮件），用户浏览器已有 cookie。
+- 本地看排版：用 miniflare 渲染真实决策结果落 HTML，再用 Chrome headless 截图。注意 **headless 最小视口宽 500**，`--window-size=390` 会渲染 500 再裁切、造成「溢出」假象；要验证窄屏就把断点临时抬高并量各 table 在 342px 容器里的 `scrollWidth`。
 - **手动重跑监控**：`GET https://quant.lile-0126.workers.dev/__run`（worker 的 fetch 入口，返回各规则 value/signal/detail；国内需走代理访问 workers.dev）。等价于一次 cron，会写 `results` KV。
 - **手动重跑五腿策略**：`GET https://quant.lile-0126.workers.dev/__run-five-etf`。
 - Resend 免费无域名时只能发到注册邮箱。

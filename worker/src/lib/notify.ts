@@ -12,7 +12,13 @@ export async function sendAlertEmail(
   await coreSendAlert(events, env);
 }
 
-/** 五腿组合邮件（纯文本）。返回是否发送成功，供 outbox 确认后落 sent 标记。 */
-export async function sendFiveEtfEmail(subject: string, text: string, env: NotifyEnv): Promise<boolean> {
-  return sendEmail({ subject, text }, env);
+/** 五腿组合邮件：HTML 正文 + 纯文本兜底。返回是否发送成功，供 outbox 确认后落 sent 标记。
+ *  参数顺序保持 (subject, text, env) 不变——对拍桩 worker/test/parity/stubs/notify.mjs 按此签名替换。 */
+export async function sendFiveEtfEmail(
+  subject: string,
+  text: string,
+  env: NotifyEnv,
+  html?: string,
+): Promise<boolean> {
+  return sendEmail({ subject, text, html }, env);
 }

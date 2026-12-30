@@ -8,3 +8,6 @@ node_modules/
 pages/_worker.bundle
 pages/.wrangler/
 worker/.wrangler/
+
+# 邮件排版本地预览（渲染 HTML 与截图，不入库）
+.mail-preview/

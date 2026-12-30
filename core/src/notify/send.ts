@@ -9,9 +9,9 @@ export interface NotifyEnv {
 
 export interface EmailMessage {
   subject: string;
-  /** HTML 正文（与 text 二选一，都填则 HTML 优先） */
+  /** HTML 正文；与 text 同时提供时按 multipart/alternative 一起发出 */
   html?: string;
-  /** 纯文本正文 */
+  /** 纯文本正文（HTML 的兜底版本，建议始终提供） */
   text?: string;
 }
 
@@ -30,8 +30,11 @@ export async function sendEmail(message: EmailMessage, env: NotifyEnv): Promise<
   const to = env.ALERT_TO || DEFAULT_TO;
   const from = env.ALERT_FROM || DEFAULT_FROM;
   const body: Record<string, unknown> = { from, to, subject: message.subject };
+  // HTML 与纯文本同时给出（multipart/alternative）：支持 HTML 的客户端看排版，
+  // 纯文本客户端与部分反垃圾策略仍能读到完整内容，不至于收到空信。
   if (message.html) body.html = message.html;
-  else body.text = message.text ?? '';
+  if (message.text) body.text = message.text;
+  if (!message.html && !message.text) body.text = '';
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',

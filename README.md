@@ -118,6 +118,8 @@ AGENTS.md
 - secret：`RESEND_API_KEY`（在 `worker/` 目录执行 `npx wrangler secret put RESEND_API_KEY`）。
 - vars：`ALERT_TO`（默认 `lile_0126@126.com`）/ `ALERT_FROM`（`worker/wrangler.toml`）。
 - Resend 免费无域名时只能发到注册邮箱。
+- **邮件正文为 HTML + 纯文本双份**：结论先行（本月要做什么 / 为什么不动）→ 关键指标卡（PE、档位、总市值、标普溢价）→ 下单清单 → 持仓与目标对照（偏离 ≥10pp 标红并带条形）→ 判定说明 → 数据口径与页脚。手机上自动隐藏次要列，表格不横向溢出。
+- 颜色语义：买入红、卖出绿、不动/停作灰、注意橙；溢价 >4%「本月不买」用灰不用绿。
 
 ## 五腿组合策略
 

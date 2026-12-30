@@ -12,8 +12,9 @@ import {
   readPortfolio, readState, writePortfolio, writeState,
   writeLatest, writeLastReview, appendHistory, saveQuotesSnapshot,
   getFiveEtfView as readView, validatePortfolio, savePortfolio,
-  // 通知（统一 outbox）
+  // 通知（统一 outbox + HTML 模板）
   queueOnce, flushOutbox, MAIL_PENDING, MAIL_SENT,
+  renderFiveEtfEmail, renderNoticeEmail,
   // 纯决策层常量与函数
   DEFAULT_PORTFOLIO, BAND_NAMES, TARGETS, LEG_ORDER, LEG_INFO,
   MIN_TOTAL_FOR_REBALANCE, PREM_BUY, PREM_LIMIT, LOT,
@@ -44,15 +45,15 @@ function peDateOf(item: PEItem): string {
     : item.d.slice(0, 10);
 }
 
-/** 排一封五腿邮件进 outbox（同 eventKey 幂等）。 */
-function sendOrQueue(env: FiveEtfEnv, eventKey: string, subject: string, text: string): Promise<void> {
-  return queueOnce(env.MONITOR_KV, OUTBOX, eventKey, { subject, text });
+/** 排一封五腿邮件进 outbox（同 eventKey 幂等）。html 为排版正文，text 为兜底。 */
+function sendOrQueue(env: FiveEtfEnv, eventKey: string, subject: string, text: string, html?: string): Promise<void> {
+  return queueOnce(env.MONITOR_KV, OUTBOX, eventKey, { subject, text, html });
 }
 
 /** 清空待发箱：成功才落 sent 标记。 */
 function flushEmailOutbox(env: FiveEtfEnv): Promise<void> {
   return flushOutbox(env.MONITOR_KV, OUTBOX, (message) =>
-    sendFiveEtfEmail(message.subject, message.text ?? '', env),
+    sendFiveEtfEmail(message.subject, message.text ?? '', env, message.html),
   );
 }
 
@@ -62,7 +63,15 @@ async function markDataIssue(env: FiveEtfEnv, message: string): Promise<void> {
     runtime.dataIssueOpen = true;
     await writeState(env.MONITOR_KV, runtime);
     await sendOrQueue(env, `data:${chinaDateStr()}`, '五腿组合｜数据不可用，本次不判断',
-      `五腿策略本次没有生成买卖信号。\n${message}\n\n数据恢复后会在下一次 Worker 运行中重新检查并通知。`);
+      `五腿策略本次没有生成买卖信号。\n${message}\n\n数据恢复后会在下一次 Worker 运行中重新检查并通知。`,
+      renderNoticeEmail({
+        title: '五腿组合｜数据不可用',
+        badge: '本次不判断',
+        head: '本次未生成买卖信号',
+        explain: '行情或 PE 数据缺失/过旧，策略主动跳过本次判断，避免用错数据下单。数据恢复后会自动重新检查并通知你。',
+        tone: 'warn',
+        lines: [message],
+      }));
   }
 }
 
@@ -119,7 +128,19 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     runtime.dataIssueOpen = false;
     await writeState(kv, runtime);
     await sendOrQueue(env, `data-recovered:${quote.asOf}`, '五腿组合｜数据已恢复',
-      `行情数据已恢复。PE 日期 ${peDate}（${latestPE.p.toFixed(2)}），ETF 行情日期 ${quote.asOf}。\n本邮件仅确认数据恢复，不代表买卖信号。`);
+      `行情数据已恢复。PE 日期 ${peDate}（${latestPE.p.toFixed(2)}），ETF 行情日期 ${quote.asOf}。\n本邮件仅确认数据恢复，不代表买卖信号。`,
+      renderNoticeEmail({
+        title: '五腿组合｜数据已恢复',
+        badge: '恢复正常',
+        head: '数据已恢复，监控继续',
+        explain: '本邮件仅确认数据恢复正常，不代表任何买卖信号。买卖结论以月检或偏离预警邮件为准。',
+        tone: 'sell',
+        lines: [
+          `沪深300 PE-TTM ${latestPE.p.toFixed(2)}（PE 日期 ${peDate}）`,
+          `ETF 行情日期 ${quote.asOf}`,
+        ],
+        peDate, quoteDate: quote.asOf,
+      }));
   }
 
   // 待确认档位自愈：用户在页面把 activeBand 改成与建议一致 → 视为已确认
@@ -140,7 +161,21 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
         `中证指数 PE-TTM：${latestPE.p.toFixed(2)}（数据日期 ${peDate}）\n` +
         `判定档位：${BAND_NAMES[initial.band]}（${initial.reason}）\n` +
         `说明：首月无历史档位，未启用 9.90–10.00 / 13.00–13.10 缓冲带，按数值判档。\n` +
-        `请到 /five-etf 页面录入实际持仓份额和现金；持仓录入前不会生成下单清单。`);
+        `请到 /five-etf 页面录入实际持仓份额和现金；持仓录入前不会生成下单清单。`,
+        renderNoticeEmail({
+          title: '五腿组合｜策略初始化',
+          badge: BAND_NAMES[initial.band],
+          subtitle: `首次运行按当前 PE 定档 · PE 日期 ${peDate}`,
+          head: `已初始化为「${BAND_NAMES[initial.band]}」`,
+          explain: '首次运行没有历史档位，因此不启用 9.90–10.00 / 13.00–13.10 缓冲带，直接按 PE 数值定档。此后档位只在月检时评估变更。',
+          tone: initial.band === 'B' ? 'buy' : initial.band === 'S' ? 'sell' : 'calm',
+          lines: [
+            `沪深300 PE-TTM ${latestPE.p.toFixed(2)}（数据日期 ${peDate}）`,
+            `定档依据：${initial.reason}`,
+            '下一步：到组合页面录入实际持仓份额；现金若已全部停在短融，现金填 0。录入前不会生成下单清单。',
+          ],
+          peDate, quoteDate: quote.asOf,
+        }));
     }
   }
 
@@ -190,7 +225,8 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
 
     const shouldEmail = decision.changedBand || decision.blocked || !!result.mode || result.notes.some((note) => note.includes('513500'));
     if (shouldEmail) {
-      await sendOrQueue(env, `monthly:${candidateReview}`, `五腿组合｜${candidateReview} 月检｜${result.bandName}`, formatEmail(result, candidateReview));
+      await sendOrQueue(env, `monthly:${candidateReview}`, `五腿组合｜${candidateReview} 月检｜${result.bandName}`,
+        formatEmail(result, candidateReview), renderFiveEtfEmail(result, candidateReview, 'review'));
     }
   } else {
     // 日常：仅展示 + 非月末单腿偏离例外（pendingBand 待确认期间抑制）
@@ -206,7 +242,8 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
         result = emergency.result;
         const signature = deviated.sort().join(',');
         if (signature !== runtime.lastEmergencySignature) {
-          await sendOrQueue(env, `emergency:${quote.asOf}:${signature}`, '五腿组合｜非月末单腿偏离预警', formatEmail(result, currentMonth));
+          await sendOrQueue(env, `emergency:${quote.asOf}:${signature}`, '五腿组合｜非月末单腿偏离预警',
+            formatEmail(result, currentMonth), renderFiveEtfEmail(result, currentMonth, 'emergency'));
         }
         runtime.lastEmergencySignature = signature;
         await writeState(kv, runtime);
@@ -234,11 +271,29 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
       const premiumClass = result.premium <= PREM_BUY ? 'direct'
         : result.premium <= PREM_LIMIT ? 'limited' : 'blocked';
       if (premiumClass !== runtime.lastPremiumClass) {
-        await sendOrQueue(env, `premium:${quote.asOf}:${premiumClass}`, `标普溢价检查｜${(result.premium * 100).toFixed(2)}%`,
-          `513500 溢价 ${(result.premium * 100).toFixed(2)}%（行情 ${quote.asOf}），缺口约 ${Math.round(spxTarget - spxCurrent)} 元。\n` +
-          (premiumClass === 'direct' ? '≤2%：可按策略补足标普腿。' :
-            premiumClass === 'limited' ? '2–4%：场内单次限额为缺口 1/3；场外仅在恢复申购时考虑。' :
-              '>4%：不买，缺口资金按等待时长停放短融/国债。'));
+        const premPct = (result.premium * 100).toFixed(2);
+        const gapAmount = Math.round(spxTarget - spxCurrent);
+        const advice = premiumClass === 'direct' ? '≤2%：可按策略补足标普腿。'
+          : premiumClass === 'limited' ? '2–4%：场内单次限额为缺口 1/3；场外仅在恢复申购时考虑。'
+            : '>4%：不买，缺口资金按等待时长停放短融/国债。';
+        await sendOrQueue(env, `premium:${quote.asOf}:${premiumClass}`, `标普溢价检查｜${premPct}%`,
+          `513500 溢价 ${premPct}%（行情 ${quote.asOf}），缺口约 ${gapAmount} 元。\n${advice}`,
+          renderNoticeEmail({
+            title: '标普 500 溢价检查',
+            badge: `${premPct}%`,
+            subtitle: `建仓期每周五检查 · 行情 ${quote.asOf}`,
+            head: premiumClass === 'direct' ? '溢价已回落，可以补标普'
+              : premiumClass === 'limited' ? '溢价偏高，只能限额补'
+                : '溢价过高，本月不买标普',
+            explain: advice,
+            tone: premiumClass === 'direct' ? 'buy' : premiumClass === 'limited' ? 'warn' : 'calm',
+            lines: [
+              `513500 场内溢价 ${premPct}%（相对 IOPV）`,
+              `标普腿缺口约 ¥${gapAmount.toLocaleString('en-US')}`,
+              '缺口资金停放规则：等待 0–3 个月躺短融 511360，3–6 个月可转十年国债 511260，满 6 个月继续短融等溢价回落。',
+            ],
+            peDate: result.peDate, quoteDate: quote.asOf,
+          }));
         runtime.lastPremiumClass = premiumClass;
         await writeState(kv, runtime);
       }
