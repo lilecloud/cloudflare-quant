@@ -2,7 +2,7 @@
 import { refreshAndGet, calcPercentile, fetchIndicator } from './csindex';
 import { fetchTreasury10Y } from './treasury';
 import { computeSpreadPercentile } from './spread';
-import { DEFAULT_RULES, applyRule, Rule, Signal } from './rules';
+import { RULES, applyRule, MONITOR_KEYS, type Rule, type Signal } from '@quant/core';
 import { sendAlertEmail, NotifyEnv } from './notify';
 
 export interface RuleResult {
@@ -21,9 +21,8 @@ export interface RuleResult {
   reason?: string;
 }
 
-const KEY_RULES = 'rules';
-const KEY_RESULTS = 'results';
-const KEY_LOG = 'signal_log';
+const KEY_RESULTS = MONITOR_KEYS.results;
+const KEY_LOG = MONITOR_KEYS.signalLog;
 const MAX_LOG = 50;
 
 function nowIso(): string {
@@ -107,14 +106,8 @@ export interface MonitorRun {
 export async function runMonitor(env: { MONITOR_KV: KVNamespace } & NotifyEnv): Promise<MonitorRun> {
   const kv = env.MONITOR_KV;
 
-  const rawRules = await kv.get(KEY_RULES);
-  let rules: Rule[];
-  try {
-    rules = rawRules ? JSON.parse(rawRules) : DEFAULT_RULES;
-    if (!Array.isArray(rules) || rules.length === 0) rules = DEFAULT_RULES;
-  } catch {
-    rules = DEFAULT_RULES;
-  }
+  // 规则代码内置（C2）：固定使用 core 的 RULES，不读取 KV `rules`，也不接受在线覆盖。
+  const rules: Rule[] = RULES;
 
   const rawPrev = await kv.get(KEY_RESULTS);
   const prevMap = new Map<string, string>();

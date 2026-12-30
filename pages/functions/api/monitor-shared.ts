@@ -1,14 +1,13 @@
-// 信号监控：规则/结果在 KV 中的 key；Rule/DEFAULT_RULES 统一来自 ../_lib/rules
-import { Rule, DEFAULT_RULES } from '../_lib/rules';
+// 信号监控 API 共享：结果/日志 KV key、JSON 响应与 CORS。
+// 规则已代码内置（@quant/core 的 RULES），本文件不再转发规则或 RULES_KEY。
+import { MONITOR_KEYS } from '@quant/core';
 
-export { Rule, DEFAULT_RULES };
-export const RULES_KEY = 'rules';
-export const RESULTS_KEY = 'results';
-export const SIGNAL_LOG_KEY = 'signal_log';
+export const RESULTS_KEY = MONITOR_KEYS.results;
+export const SIGNAL_LOG_KEY = MONITOR_KEYS.signalLog;
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 

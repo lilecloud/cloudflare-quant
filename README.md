@@ -15,18 +15,19 @@ Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron �
 ## 目录结构
 
 ```
+core/                      # @quant/core 共享包（time/cache/instruments/keys/rules）
 pages/                     # Cloudflare Pages 项目
   functions/api/           # /api/* 路由（indexes / rules / results / five-etf）
-  functions/_lib/          # 页面/API 用到的数据逻辑（csindex、rules 等）
+  functions/_lib/          # 页面侧数据逻辑（csindex）
   public/                  # 静态页面（index.html / five-etf.html / monitor.html）
   wrangler.toml
 
 worker/                    # Cloudflare Worker 项目（cron）
   src/index.ts             # scheduled 定时入口
-  src/lib/                 # 定时计算所需逻辑（monitoring / five-etf / treasury / notify 等）
+  src/lib/                 # 定时计算逻辑（monitoring / five-etf / treasury / notify 等）
   wrangler.toml
 
-package.json               # 两个项目共用依赖（wrangler + xlsx）
+package.json               # npm workspaces（core + 共用依赖 wrangler/xlsx）
 tsconfig.json
 README.md
 AGENTS.md
@@ -50,7 +51,7 @@ AGENTS.md
 - 脚本 / 自检：带请求头 `x-quant-key: <SITE_KEY>` 直接过
 - 未配置 `SITE_KEY` 时 fail-open（放行），避免把自己锁在门外
 - 改口令：`printf '%s' "<新口令>" | npx wrangler pages secret put SITE_KEY --project-name quant`，之后重新部署 Pages
-- Cloudflare Zero Trust（Access）那层与本口令门互不冲突；要关掉得去控制台删应用，`wrangler` 没有该权限
+- 原 Cloudflare Zero Trust Access 应用已删除，当前仅口令门一层；脚本带 `x-quant-key` 请求头访问
 
 > 个股多维度分析功能已移除（依赖东财 push2，云端稳定不可用；本地脚本见 `legacy/stock_analyzer.py`）。
 
@@ -59,8 +60,7 @@ AGENTS.md
 | 接口 | 说明 |
 |---|---|
 | `GET /api/indexes` | 16 个指数估值 |
-| `GET /api/rules` | 规则数组（空则返回默认 2 条） |
-| `PUT /api/rules` | 覆盖保存规则 |
+| `GET /api/rules` | 只读规则数组 + 指标说明文案（阈值代码内置，无 PUT/在线编辑） |
 | `GET /api/results` | 最新结果（含 `detail` 底层数据、`reason` 命中原因）+ 信号历史 |
 | `GET /api/five-etf` | 五腿组合最新状态 + 最近月检清单 + 持仓配置 + 历史月检（只读展示） |
 | `PUT /api/five-etf` | 保存五腿持仓与档位配置（供 `/five-etf` 页面使用） |
@@ -83,7 +83,7 @@ AGENTS.md
 - **股息率利差硬门槛**：`dividend_spread_*`（不含 `dividend_spread_percentile_*`）必须「股息率 > 国债利率」（差值 > 0）才允许 BUY。
 - 只在信号变化时写 `signal_log` + 发邮件。
 
-默认规则：
+默认规则（唯一来源 `core/src/rules.ts`，不支持在线修改）：
 
 | 规则 | indicator | 方向 | BUY | SELL |
 |---|---|---|---|---|
@@ -95,9 +95,9 @@ AGENTS.md
 ```jsonc
 {
   "ruleId": "div_spread_000922", "name": "…", "indicator": "dividend_spread_000922",
-  "value": 2.55, "signal": "BUY", "prevSignal": "HOLD", "changed": true,
-  "reason": "值 2.55 ≥ BUY 阈值 2.5 → 买入",
-  "detail": { "dividendYield": 4.19, "treasuryYield": 1.64, "spread": 2.55 },
+  "value": 1.25, "signal": "BUY", "prevSignal": "HOLD", "changed": true,
+  "reason": "值 1.25 ≥ BUY 阈值 1.0 → 买入",
+  "detail": { "dividendYield": 3.05, "treasuryYield": 1.8, "spread": 1.25 },
   "updatedAt": "2026-10-25T07:45:24Z"
 }
 ```

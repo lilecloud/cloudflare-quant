@@ -20,8 +20,8 @@ Cloudflare 量化监控项目，**双项目结构**：
 
 - 口令存 Pages secret `SITE_KEY`；配置方式 `printf '%s' "<口令>" | npx wrangler pages secret put SITE_KEY --project-name quant`
 - 首次访问 `https://quant-el2.pages.dev/?k=<口令>` 写 1 年 cookie；脚本用请求头 `x-quant-key`
-- `SITE_KEY` 未配置时 fail-open；改完 secret 要重新 `pages deploy` 才对生产生效
-- 另有 Cloudflare Zero Trust Access 应用（团队 `leying`）覆盖同一域名，`wrangler` 的 token 无 Access 写权限，增删应用要去控制台
+- `SITE_KEY` 未配置时 fail-open；改完 secret 要重新在 `pages/` 目录部署才对生产生效
+- 原 Cloudflare Zero Trust Access 应用已删除，口令门是唯一访问控制；脚本自检用 `x-quant-key` 请求头
 
 ## 快速命令
 
@@ -37,14 +37,16 @@ node --check pages/public/monitor.js
 ## 目录结构
 
 ```
+core/                    @quant/core 共享包（npm workspace，TS 直接打包，无构建器）
+  src/                   time/cache/instruments/keys/rules/types 基础层（data/notify/strategy 后续迁入）
 pages/
   functions/api/    /api/* 路由（indexes / rules / results / five-etf）
-  functions/_lib/   页面/API 的数据逻辑（csindex / cache / rules / indexes）
+  functions/_lib/   页面侧数据逻辑（csindex）
   public/           index.html / five-etf.html / five-etf.js / monitor.html / monitor.js
   wrangler.toml     Pages 配置（KV 绑定）
 worker/
   src/index.ts      scheduled 入口
-  src/lib/          monitoring / five-etf / treasury / rules / notify / csindex / cache / spread
+  src/lib/          monitoring / five-etf / treasury / notify / csindex / spread
   wrangler.toml     Worker 配置（cron + KV + vars）
 ```
 
@@ -63,7 +65,7 @@ worker/
 - **股息率利差硬门槛**：`dividend_spread_*`（不含 `dividend_spread_percentile_*`）必须「股息率 > 国债利率」（差值 > 0）才允许 BUY。
 - 只在信号变化时写 `signal_log` + 发邮件。
 
-默认规则（`worker/src/lib/rules.ts` + `pages/functions/_lib/rules.ts` 需一致）：
+默认规则**代码内置在 `core/src/rules.ts` 的 `RULES`（唯一来源）**；`GET /api/rules` 只读返回规则与指标文案（`INDICATOR_DOCS`），页面无编辑入口，Worker 不读 KV `rules`：
 
 | 规则 | indicator | 方向 | BUY | SELL |
 |---|---|---|---|---|
@@ -127,9 +129,9 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 ## Watch out
 
 - 用户访问入口是 **Pages（pages.dev）**，不是 Worker（workers.dev 被墙）。
-- **KV `rules` 空值坑**：`GET /api/rules` 在 key 为空时返回兜底 `DEFAULT_RULES`，改规则后直查 KV `values/rules` 确认。
+- **KV `rules` 已废弃**：规则只认 `core/src/rules.ts`，Worker 不再读 KV `rules`，`PUT /api/rules` 与页面编辑器已删除；线上残留 key 不生效，无需维护。
 - 前端 `monitor.js` 依赖 `monitor.html` 里的元素 id，改布局别动 id。
-- 数据源第三方公开接口，有变动/限流风险；`cache.ts` 做短期缓存。
+- 数据源第三方公开接口，有变动/限流风险；短期 HTTP 缓存用 `@quant/core` 的 `fetchCached`。
 
 ## 修改约定（重要）
 
@@ -137,9 +139,10 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 - 改动要落在对应位置：
   - 需要**用户访问**的 → `pages/`（functions/api + functions/_lib + public）
   - **定时计算**的 → `worker/`（src）
-- 共享逻辑（csindex / rules / treasury 等）在 `pages/functions/_lib/` 与 `worker/src/lib/` **各有一份**，改一处记得同步另一处（或评估是否只影响一侧）。
-- 改默认规则要同步：`worker/src/lib/rules.ts` 和 `pages/functions/_lib/rules.ts` 的 `DEFAULT_RULES`、`pages/public/monitor.js` 的 `RULE_DOCS`、线上 KV `rules`。
-- 五腿策略的 KV key 常量（`five_etf:*`）在 `worker/src/lib/five-etf.ts` 与 `pages/functions/api/five-etf.ts` 各有一份，改 key 必须两边同步。
+- 共享基础逻辑（时间、HTTP 缓存、标的清单、KV key 注册表、规则与指标文案）已收敛到 `core/src/`，两侧 `import '@quant/core'`，不要再复制副本。
+- `csindex` / `treasury` 等数据采集逻辑目前在 `pages/functions/_lib/` 与 `worker/src/lib/` 仍各有一份（统一数据基座是后续阶段），改时评估两侧是否都要动。
+- 改规则阈值或指标文案只改 `core/src/rules.ts`（`RULES` / `INDICATOR_DOCS`），无需改前端、无需动 KV。
+- 五腿 KV key 以 `core/src/keys.ts` 注册表为准；`five_etf:*` 前缀在五腿模块与 Pages API 完成收敛前仍各有一份，改 key 必须两边同步。
 - 部署前一定一定一定要commit push代码，保证线上和github 仓库的代码一致
 - 部署：Pages `(cd pages && npx wrangler pages deploy public --project-name quant)`（**必须在 `pages/` 目录执行**，wrangler 才会编译上传 `functions/`；在仓库根 `deploy pages/public` 只传静态文件，API 和 `_middleware.ts` 都不会更新）；Worker `cd worker && npx wrangler deploy`。
 
