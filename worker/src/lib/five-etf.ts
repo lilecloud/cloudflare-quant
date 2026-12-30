@@ -1,5 +1,9 @@
 import { refreshAndGet, PEItem } from './csindex';
 import { sendFiveEtfEmail, NotifyEnv } from './notify';
+import { monthOf, addMonth, monthDiff, isQuarterEnd, dateDiffDays, chinaDateStr } from '@quant/core';
+
+// 时间/月份纯函数已收编至 @quant/core；保留 monthDiff 对外导出供测试与脚本引用。
+export { monthDiff };
 
 export type Band = 'B' | 'N' | 'S';
 export type Leg = 'RED' | 'A500' | 'SPX' | 'GOLD' | 'BOND' | 'PARK';
@@ -116,27 +120,6 @@ export const TARGETS: Record<Band, Record<Exclude<Leg, 'PARK'>, number>> = {
 };
 const BUY_PRIORITY: Leg[] = ['RED', 'GOLD', 'SPX', 'A500', 'BOND', 'PARK'];
 
-function monthOf(date: string): string {
-  return /^\d{8}$/.test(date) ? `${date.slice(0, 4)}-${date.slice(4, 6)}` : date.slice(0, 7);
-}
-
-function addMonth(month: string, delta: number): string {
-  const [year, value] = month.split('-').map(Number);
-  const index = year * 12 + value - 1 + delta;
-  return `${Math.floor(index / 12).toString().padStart(4, '0')}-${String(index % 12 + 1).padStart(2, '0')}`;
-}
-
-export function monthDiff(from: string | null, to: string): number | null {
-  if (!from) return null;
-  const [fy, fm] = from.split('-').map(Number);
-  const [ty, tm] = to.split('-').map(Number);
-  return (ty - fy) * 12 + tm - fm;
-}
-
-function isQuarterEnd(month: string): boolean {
-  return ['03', '06', '09', '12'].includes(month.slice(5, 7));
-}
-
 /**
  * PE 三档判定。与 five_leg.py band_of 一致：
  * - 有历史档位时，9.90–10.00 / 13.00–13.10 缓冲带内维持原档；
@@ -152,18 +135,6 @@ export function classifyPE(pe: number, previous: Band | null): { band: Band | nu
   if (pe < 10) return { band: 'B', reason: `PE ${pe.toFixed(2)} < 10` };
   if (pe > 13) return { band: 'S', reason: `PE ${pe.toFixed(2)} > 13` };
   return { band: 'N', reason: `10 ≤ PE ${pe.toFixed(2)} ≤ 13` };
-}
-
-function dateDiffDays(from: string, to: string): number {
-  return Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
-}
-
-function chinaDate(): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(new Date());
-  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
 // ---------------------------------------------------------------- 取数
@@ -256,7 +227,7 @@ async function fetchEastmoneyQuotes(): Promise<QuoteSnapshot> {
   }
   const asOf = latestTs
     ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(latestTs * 1000))
-    : chinaDate();
+    : chinaDateStr();
   return { asOf, prices, iopvSPX: null, timestamps };
 }
 
@@ -630,7 +601,7 @@ async function markDataIssue(env: FiveEtfEnv, message: string): Promise<void> {
   if (!runtime.dataIssueOpen) {
     runtime.dataIssueOpen = true;
     await env.MONITOR_KV.put(KEY_STATE, JSON.stringify(runtime));
-    await sendOrQueue(env, `data:${chinaDate()}`, '五腿组合｜数据不可用，本次不判断',
+    await sendOrQueue(env, `data:${chinaDateStr()}`, '五腿组合｜数据不可用，本次不判断',
       `五腿策略本次没有生成买卖信号。\n${message}\n\n数据恢复后会在下一次 Worker 运行中重新检查并通知。`);
   }
 }
@@ -667,7 +638,7 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
 
   const latestPE = history[history.length - 1];
   const peDate = peDateOf(latestPE);
-  const currentDate = chinaDate();
+  const currentDate = chinaDateStr();
   if (peDate > quote.asOf || dateDiffDays(quote.asOf, currentDate) > 7 || dateDiffDays(peDate, currentDate) > 7) {
     const message = `PE 日期 ${peDate}、ETF 行情日期 ${quote.asOf}；数据过旧或日期错位`;
     await markDataIssue(env, message);

@@ -1,4 +1,4 @@
-import { fetchCached } from './cache';
+import { fetchCached, utcCompactDate as todayStr, utcCompactDaysAgo as daysAgoStr } from '@quant/core';
 
 export interface PEItem {
   d: string; // "2025-04-01"
@@ -26,15 +26,6 @@ export interface IndexRank {
 const CSINDEX_URL = 'https://www.csindex.com.cn/csindex-home/perf/index-perf';
 const META_KEY = 'meta:last_updated';
 const PE_PREFIX = 'pe:';
-
-function todayStr(): string {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, '');
-}
-
-function daysAgoStr(n: number): string {
-  const d = new Date(Date.now() - n * 86400000);
-  return d.toISOString().slice(0, 10).replace(/-/g, '');
-}
 
 function toDate(d: string): Date {
   // "20260426" → new Date("2026-04-26")

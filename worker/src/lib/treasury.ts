@@ -1,4 +1,4 @@
-import { fetchCached } from './cache';
+import { fetchCached } from '@quant/core';
 
 // 东方财富-数据中心-中美国债收益率（akshare bond_zh_us_rate 的数据源）
 // 10 年期中国国债收益率 = 字段 EMM00166466（单位：%）
