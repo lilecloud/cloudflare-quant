@@ -6,13 +6,22 @@
 
 Cloudflare 量化监控项目，**双项目结构**：
 
-- **`pages/`（Cloudflare Pages）** — 用户访问的页面 + API，`https://quant.pages.dev`（国内可访问）。
+- **`pages/`（Cloudflare Pages）** — 用户访问的页面 + API，`https://quant-el2.pages.dev`（国内可访问；`quant.pages.dev` 是别人的项目，别用）。
 - **`worker/`（Cloudflare Worker）** — 只跑 cron 定时 + 邮件通知，`https://quant.lile-0126.workers.dev`（workers.dev 国内被墙，但 cron 服务端照跑）。
 - 两者共用 KV：`PE_HISTORY` / `MONITOR_KV`。
 
 **为什么拆**：`workers.dev` 国内被 GFW DNS 污染打不开，`pages.dev` 正常。所以页面/API 放 Pages，定时任务放 Worker。
 
 详细功能/部署见 `README.md`，本文件侧重「改代码要遵守什么」。
+
+## 站点鉴权（重要）
+
+整站由 `pages/functions/_middleware.ts` 的口令门拦住（静态页面 + `/api/*` 都要）：
+
+- 口令存 Pages secret `SITE_KEY`；配置方式 `printf '%s' "<口令>" | npx wrangler pages secret put SITE_KEY --project-name quant`
+- 首次访问 `https://quant-el2.pages.dev/?k=<口令>` 写 1 年 cookie；脚本用请求头 `x-quant-key`
+- `SITE_KEY` 未配置时 fail-open；改完 secret 要重新 `pages deploy` 才对生产生效
+- 另有 Cloudflare Zero Trust Access 应用（团队 `leying`）覆盖同一域名，`wrangler` 的 token 无 Access 写权限，增删应用要去控制台
 
 ## 快速命令
 

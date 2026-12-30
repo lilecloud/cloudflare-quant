@@ -2,7 +2,7 @@
 
 Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron 定时+邮件）** 双项目结构：
 
-- **Pages** `https://quant.pages.dev` — 用户访问的页面和 API（国内可访问）
+- **Pages** `https://quant-el2.pages.dev` — 用户访问的页面和 API（国内可访问；整站有口令门，见下）
 - **Worker** `https://quant.lile-0126.workers.dev` — 只跑定时计算和邮件通知（workers.dev 国内被墙，但 cron 服务端照常执行）
 - 两者共用同一套 KV（`PE_HISTORY` / `MONITOR_KV`）
 
@@ -36,11 +36,21 @@ AGENTS.md
 
 | 功能 | 地址 |
 |---|---|
-| 指数估值 | `https://quant.pages.dev/` |
-| 信号规则管理 / 运行状态 | `https://quant.pages.dev/monitor` |
-| 五腿组合监控 | `https://quant.pages.dev/five-etf` |
+| 指数估值 | `https://quant-el2.pages.dev/` |
+| 信号规则管理 / 运行状态 | `https://quant-el2.pages.dev/monitor` |
+| 五腿组合监控 | `https://quant-el2.pages.dev/five-etf` |
 | 定时计算（cron） | Worker `scheduled`，`45 7 * * 1-5`（UTC）= 北京 15:45 |
 | 信号变化邮件通知 | Worker cron 内，经 Resend 发送 |
+
+## 访问口令门（整站）
+
+`pages/functions/_middleware.ts` 给整站（静态页面 + `/api/*`）加了一层口令校验，口令存在 Pages secret `SITE_KEY`：
+
+- 首次打开 `https://quant-el2.pages.dev/?k=<SITE_KEY>`（或任一页面登录框输一次），会写一个 1 年有效的 HttpOnly cookie，之后不用再输
+- 脚本 / 自检：带请求头 `x-quant-key: <SITE_KEY>` 直接过
+- 未配置 `SITE_KEY` 时 fail-open（放行），避免把自己锁在门外
+- 改口令：`printf '%s' "<新口令>" | npx wrangler pages secret put SITE_KEY --project-name quant`，之后重新部署 Pages
+- Cloudflare Zero Trust（Access）那层与本口令门互不冲突；要关掉得去控制台删应用，`wrangler` 没有该权限
 
 > 个股多维度分析功能已移除（依赖东财 push2，云端稳定不可用；本地脚本见 `legacy/stock_analyzer.py`）。
 
