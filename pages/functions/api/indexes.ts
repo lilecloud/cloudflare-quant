@@ -1,14 +1,25 @@
+// 行业指数估值表：只读统一数据基座的快照（架构方案 A8）。
+// 计算（拉中证 PE / 算百分位）只在快照缺失或跨日时发生一次，其余请求直接读快照。
 import {
-  IndexRank, loadPEHistory, getLastUpdated, setLastUpdated, refreshAndGet,
-  calcPercentile, scoreAndAction, fetchIndicator, ValuationMethod,
-} from '../_lib/csindex';
-import { INDEX_POOL, VALUATION_LABELS, NON_PE_NOTES } from '@quant/core';
+  INDEX_POOL, VALUATION_LABELS, NON_PE_NOTES,
+  loadPEHistory, getPEHistory, getLastUpdated, setLastUpdated,
+  calcPercentile, scoreAndAction, fetchIndicator, utcCompactDate,
+  readIndexesSnapshot, writeIndexesSnapshot,
+} from '@quant/core';
+import type { IndexRank } from '@quant/core';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
 };
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
 
 export async function onRequestOptions(): Promise<Response> {
   return new Response(null, { headers: corsHeaders });
@@ -18,7 +29,14 @@ export async function onRequestGet(context): Promise<Response> {
   const kv: KVNamespace = context.env.PE_HISTORY;
 
   try {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const today = utcCompactDate();
+
+    // 快照命中：同一交易日且已有结果，直接返回，不再现场拉数
+    const snapshot = await readIndexesSnapshot(kv);
+    if (snapshot && snapshot.date === today && snapshot.items.length > 0) {
+      return json({ items: snapshot.items, updated: 'cached' });
+    }
+
     const lastUpdated = await getLastUpdated(kv);
     const needsFresh = lastUpdated !== today;
 
@@ -28,7 +46,7 @@ export async function onRequestGet(context): Promise<Response> {
       if (valuation === 'PE') {
         let history = await loadPEHistory(kv, code);
         if (needsFresh || history.length === 0) {
-          history = await refreshAndGet(kv, code);
+          history = await getPEHistory(kv, code);
         }
         if (history.length === 0) return null;
 
@@ -60,7 +78,7 @@ export async function onRequestGet(context): Promise<Response> {
     }));
 
     if (needsFresh) {
-      await setLastUpdated(kv);
+      await setLastUpdated(kv, today);
     }
 
     const valid = results.filter((r): r is IndexRank => r !== null);
@@ -72,13 +90,12 @@ export async function onRequestGet(context): Promise<Response> {
       return bPe - aPe;
     });
 
-    return new Response(JSON.stringify({ items: valid, updated: needsFresh ? 'refreshed' : 'cached' }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    if (valid.length > 0) {
+      await writeIndexesSnapshot(kv, { date: today, items: valid });
+    }
+
+    return json({ items: valid, updated: needsFresh ? 'refreshed' : 'cached' });
   } catch (e: any) {
-    return new Response(JSON.stringify({ error: e.message || '分析异常' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return json({ error: e.message || '分析异常' }, 500);
   }
 }

@@ -9,6 +9,9 @@ export type Leg = 'RED' | 'A500' | 'SPX' | 'GOLD' | 'BOND' | 'PARK';
 /** 五腿档位：B=买入档，N=中性档，S=卖出档。 */
 export type Band = 'B' | 'N' | 'S';
 
+/** 估值方法：PE=市盈率；DIVIDEND=股息率（红利类）；PB=市净率（盈利波动大的行业）。 */
+export type ValuationMethod = 'PE' | 'DIVIDEND' | 'PB';
+
 /** 单个标的某一交易日的行情（多源归一后）。 */
 export interface Quote {
   code: string;
@@ -47,4 +50,21 @@ export interface Series {
   updatedAt: string;
   /** schema 版本，结构变更时迁移用。 */
   v: 1;
+}
+
+/** 行业指数估值表的一行（页面 /api/indexes 返回）。 */
+export interface IndexRank {
+  name: string;
+  code: string;
+  valuation: ValuationMethod;
+  valuationLabel: string;
+  pe: number | null;
+  prevPe: number | null;
+  peDelta: number | null;
+  percentile: number;
+  score: number;
+  level: string;
+  action: string;
+  multiple: number;
+  dividendYield?: number | null;
 }

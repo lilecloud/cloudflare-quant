@@ -1,8 +1,6 @@
 // 标的清单唯一真相（架构方案 C3）。页面行业指数估值表、采集与策略都从这里取，
 // 不再在 pages API 与 _lib 各维护一份。
-
-/** 估值方法：PE=市盈率；DIVIDEND=股息率（红利类）；PB=市净率（盈利波动大的行业）。 */
-export type ValuationMethod = 'PE' | 'DIVIDEND' | 'PB';
+import type { Leg, ValuationMethod } from './types';
 
 export interface IndexInstrument {
   name: string;
@@ -39,4 +37,18 @@ export const VALUATION_LABELS: Record<ValuationMethod, string> = {
 export const NON_PE_NOTES: Partial<Record<ValuationMethod, string>> = {
   DIVIDEND: '红利类指数，市场通用以股息率评估，市盈率参考意义有限',
   PB: '金融/证券行业盈利波动大，市场通用以市净率评估，市盈率参考意义有限',
+};
+
+// ---------------------------------------------------------------- 五腿组合标的
+
+/** 买卖优先级与遍历顺序（卖：按此顺序；买：BUY_PRIORITY）。 */
+export const LEG_ORDER: Leg[] = ['RED', 'A500', 'SPX', 'GOLD', 'BOND', 'PARK'];
+
+export const LEG_INFO: Record<Leg, { code: string; name: string }> = {
+  RED: { code: '515180', name: '红利ETF' },
+  A500: { code: '563360', name: 'A500ETF' },
+  SPX: { code: '513500', name: '标普500ETF' },
+  GOLD: { code: '518880', name: '黄金ETF' },
+  BOND: { code: '511260', name: '十年国债ETF' },
+  PARK: { code: '511360', name: '短融ETF' },
 };

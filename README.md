@@ -15,16 +15,20 @@ Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron �
 ## 目录结构
 
 ```
-core/                      # @quant/core 共享包（time/cache/instruments/keys/rules）
+core/                      # @quant/core 共享包：统一数据基座 + 规则 + 推送 + 纯策略
+  src/                     # 基础层：time / cache / instruments / keys / rules / types
+  src/data/                # sources（csindex / treasury / quotes）+ store + read + five-etf-store
+  src/notify/              # send / templates / signal / outbox
+  src/strategy/            # five-etf 纯决策
 pages/                     # Cloudflare Pages 项目
   functions/api/           # /api/* 路由（indexes / rules / results / five-etf）
-  functions/_lib/          # 页面侧数据逻辑（csindex）
+  functions/_lib/          # 页面侧辅助（数据逻辑已全部在 core）
   public/                  # 静态页面（index.html / five-etf.html / monitor.html）
   wrangler.toml
 
 worker/                    # Cloudflare Worker 项目（cron）
   src/index.ts             # scheduled 定时入口
-  src/lib/                 # 定时计算逻辑（monitoring / five-etf / treasury / notify 等）
+  src/lib/                 # I/O 编排（monitoring / five-etf）+ 转出口薄壳（csindex / treasury / spread / notify）
   wrangler.toml
 
 package.json               # npm workspaces（core + 共用依赖 wrangler/xlsx）
@@ -32,6 +36,12 @@ tsconfig.json
 README.md
 AGENTS.md
 ```
+
+## 分层
+
+- **数据基座**：不同来源（中证 / 东财 / 腾讯）各自在 `core/src/data/sources/` 实现，归一后按统一序列格式存 KV，读写只经 `store.ts`，对外只暴露 `read.ts` 的读函数；策略与 API 不直接 fetch、不直读 KV。
+- **策略规则**：阈值与指标文案只在 `core/src/rules.ts`（信号监控）与 `core/src/strategy/`（五腿），不做在线配置。
+- **消息推送**：唯一出口 `core/src/notify/send.ts`，业务侧只描述标题与正文；五腿走 outbox（待发 → 已发标记）保证不丢不重。
 
 ## 功能
 
@@ -59,7 +69,7 @@ AGENTS.md
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/indexes` | 16 个指数估值 |
+| `GET /api/indexes` | 16 个指数估值（读当日快照 `indexes:snapshot`，跨日才重算，不在请求里反复拉数） |
 | `GET /api/rules` | 只读规则数组 + 指标说明文案（阈值代码内置，无 PUT/在线编辑） |
 | `GET /api/results` | 最新结果（含 `detail` 底层数据、`reason` 命中原因）+ 信号历史 |
 | `GET /api/five-etf` | 五腿组合最新状态 + 最近月检清单 + 持仓配置 + 历史月检（只读展示） |

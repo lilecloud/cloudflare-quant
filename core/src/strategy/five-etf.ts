@@ -1,0 +1,363 @@
+// 五腿组合纯决策层（架构方案 Phase 4）：只吃归一后的输入、只吐结论，
+// 禁止 fetch / 直读 KV / 读 env（硬约束 C6）。I/O 编排在 worker/src/lib/five-etf.ts。
+// 逐行搬迁自原 worker 实现，逻辑未改；与父仓库 5-etf/scripts/five_leg.py 对拍锁定。
+import { LEG_INFO, LEG_ORDER } from '../instruments';
+import type { Band, Leg } from '../types';
+import type { QuoteSnapshot } from '../data/sources/quotes';
+import { isQuarterEnd, monthDiff } from '../time';
+
+export interface FiveEtfPortfolio {
+  positions: Record<Leg, number>;
+  cash: number;
+  activeBand: Band | null;
+  lastSwitch: string | null;
+  lastRebalance: string | null;
+  spxGapSince: string | null;
+}
+
+export interface Order {
+  leg: Leg;
+  code: string;
+  name: string;
+  side: '买入' | '卖出';
+  shares: number;
+  price: number;
+  amount: number;
+}
+
+export interface FiveEtfResult {
+  status: 'ready' | 'needs_setup' | 'data_error';
+  updatedAt: string;
+  quoteDate: string | null;
+  peDate: string | null;
+  pe: number | null;
+  candidateBand: Band | null;
+  activeBand: Band | null;
+  bandName: string;
+  bandReason: string;
+  targetWeights: Partial<Record<Leg, number>>;
+  currentWeights: Partial<Record<Leg, number>>;
+  totalValue: number;
+  premium: number | null;
+  mode: string | null;
+  orders: Order[];
+  notes: string[];
+  reviewMonth?: string;
+  error?: string;
+}
+
+export interface RuntimeState {
+  lastReviewMonth: string | null;
+  pendingBand: Band | null;
+  pendingSince: string | null;
+  lastPremiumClass: string | null;
+  lastEmergencySignature: string | null;
+  dataIssueOpen: boolean;
+}
+
+export const LOT = 100;
+export const MIN_TRADE = 3000;
+export const MIN_TOTAL_FOR_REBALANCE = 60000;
+export const COOLDOWN_MONTHS = 6;
+export const PREM_BUY = 0.02;
+export const PREM_LIMIT = 0.04;
+export const TIER1 = 3; // 标普缺口 0–3 月停短融
+export const TIER2 = 6; // 3–6 月转国债；满 6 月不再折腾
+export const BAND_ABS = 0.05;
+export const COST = 0.0005;
+export const BUF_LO = [9.9, 10.0] as const;
+export const BUF_HI = [13.0, 13.1] as const;
+
+export const DEFAULT_PORTFOLIO: FiveEtfPortfolio = {
+  positions: { RED: 0, A500: 0, SPX: 0, GOLD: 0, BOND: 0, PARK: 0 },
+  cash: 0,
+  activeBand: null,
+  lastSwitch: null,
+  lastRebalance: null,
+  spxGapSince: null,
+};
+
+export const BAND_NAMES: Record<Band, string> = { B: '买入档', N: '中性档', S: '卖出档' };
+export const TARGETS: Record<Band, Record<Exclude<Leg, 'PARK'>, number>> = {
+  B: { RED: 0.35, A500: 0.20, SPX: 0.15, GOLD: 0.25, BOND: 0.05 },
+  N: { RED: 0.35, A500: 0.10, SPX: 0.15, GOLD: 0.25, BOND: 0.15 },
+  S: { RED: 0.35, A500: 0, SPX: 0.15, GOLD: 0.25, BOND: 0.25 },
+};
+const BUY_PRIORITY: Leg[] = ['RED', 'GOLD', 'SPX', 'A500', 'BOND', 'PARK'];
+
+export function emptyState(): RuntimeState {
+  return {
+    lastReviewMonth: null, pendingBand: null, pendingSince: null,
+    lastPremiumClass: null, lastEmergencySignature: null, dataIssueOpen: false,
+  };
+}
+
+/**
+ * PE 三档判定。与 five_leg.py band_of 一致：
+ * - 有历史档位时，9.90–10.00 / 13.00–13.10 缓冲带内维持原档；
+ * - 无历史档位时不短路，按数值判 B/N/S（首月未启用缓冲带）。
+ */
+export function classifyPE(pe: number, previous: Band | null): { band: Band | null; reason: string } {
+  if (!Number.isFinite(pe) || pe <= 0) return { band: null, reason: 'PE 无效' };
+  if (previous) {
+    if ((pe >= BUF_LO[0] && pe <= BUF_LO[1]) || (pe >= BUF_HI[0] && pe <= BUF_HI[1])) {
+      return { band: previous, reason: `PE ${pe.toFixed(2)} 位于缓冲带（9.90–10.00 / 13.00–13.10），维持原档位` };
+    }
+  }
+  if (pe < 10) return { band: 'B', reason: `PE ${pe.toFixed(2)} < 10` };
+  if (pe > 13) return { band: 'S', reason: `PE ${pe.toFixed(2)} > 13` };
+  return { band: 'N', reason: `10 ≤ PE ${pe.toFixed(2)} ≤ 13` };
+}
+
+export function portfolioValue(portfolio: FiveEtfPortfolio, quotes: QuoteSnapshot): {
+  marketValue: Record<Leg, number>; currentWeights: Partial<Record<Leg, number>>; total: number;
+} {
+  const marketValue = {} as Record<Leg, number>;
+  for (const leg of LEG_ORDER) marketValue[leg] = portfolio.positions[leg] * quotes.prices[leg];
+  const total = Object.values(marketValue).reduce((sum, value) => sum + value, portfolio.cash);
+  const currentWeights: Partial<Record<Leg, number>> = {};
+  for (const leg of LEG_ORDER) currentWeights[leg] = total > 0 ? marketValue[leg] / total : 0;
+  return { marketValue, currentWeights, total };
+}
+
+/**
+ * 下单清单。与 five_leg.py 步骤 ⑤⑥⑦ 对齐：
+ * 目标集合由 buildDecision 统一算出（含标普溢价闸门与缺口停放落点），
+ * 这里只做：五腿目标 × total + 标普/国债/蓄水池覆盖值 → 先卖后买、
+ * 买按 RED→GOLD→SPX→A500→BOND→PARK、整手、现金约束、单边 5bp。
+ */
+export function calcOrders(
+  portfolio: FiveEtfPortfolio,
+  quotes: QuoteSnapshot,
+  total: number,
+  marketValue: Record<Leg, number>,
+  targets: Record<Exclude<Leg, 'PARK'>, number>,
+  mode: 'switch' | 'rebalance' | 'emergency',
+  wantedOverrides: { spx: number; bondExtra: number; park: number },
+): { orders: Order[]; notes: string[]; wanted: Record<Leg, number>; traded: number } {
+  const notes: string[] = [];
+  const wanted: Record<Leg, number> = { ...marketValue };
+  for (const leg of ['RED', 'A500', 'SPX', 'GOLD', 'BOND'] as const) {
+    wanted[leg] = targets[leg] * total;
+  }
+  wanted.SPX = wantedOverrides.spx;
+  wanted.BOND += wantedOverrides.bondExtra;
+  wanted.PARK = wantedOverrides.park;
+  if (mode === 'switch') wanted.PARK += Math.max(portfolio.cash - 1000, 0);
+
+  // ⑥ 下单：先卖后买，买按优先级、整手、现金约束（单边 5bp）
+  const orders: Order[] = [];
+  let cashAvail = portfolio.cash;
+  for (const leg of LEG_ORDER) {
+    const diff = wanted[leg] - marketValue[leg];
+    if (diff >= 0) continue;
+    const lots = Math.floor(-diff / quotes.prices[leg] / LOT);
+    if (lots <= 0) continue;
+    const amount = lots * LOT * quotes.prices[leg];
+    cashAvail += amount * (1 - COST);
+    orders.push({ leg, code: LEG_INFO[leg].code, name: LEG_INFO[leg].name, side: '卖出', shares: lots * LOT, price: quotes.prices[leg], amount: Math.round(amount * 100) / 100 });
+  }
+  for (const leg of BUY_PRIORITY) {
+    const diff = wanted[leg] - marketValue[leg];
+    if (diff <= 0) continue;
+    const lots = Math.floor(Math.min(diff, cashAvail / (1 + COST)) / quotes.prices[leg] / LOT);
+    if (lots <= 0) continue;
+    const amount = lots * LOT * quotes.prices[leg];
+    cashAvail -= amount * (1 + COST);
+    orders.push({ leg, code: LEG_INFO[leg].code, name: LEG_INFO[leg].name, side: '买入', shares: lots * LOT, price: quotes.prices[leg], amount: Math.round(amount * 100) / 100 });
+  }
+  const traded = orders.reduce((sum, order) => sum + order.amount, 0);
+
+  // ⑦ 买单不成要说清原因，不许假装建满
+  const bought = new Set(orders.filter((order) => order.side === '买入').map((order) => order.leg));
+  for (const leg of LEG_ORDER) {
+    const need = wanted[leg] - marketValue[leg];
+    const lotAmt = quotes.prices[leg] * LOT;
+    if (!bought.has(leg) && need > 0 && need < lotAmt && need >= Math.max(MIN_TRADE, lotAmt * 0.5)) {
+      notes.push(`${LEG_INFO[leg].name} 单手 ${Math.round(lotAmt)} 元 > 本腿缺口 ${Math.round(need)} 元，本月买不进（钱并入蓄水池或留现金）`);
+    }
+  }
+  if (mode === 'switch' && cashAvail > MIN_TRADE) {
+    notes.push(`剩余现金 ${Math.round(cashAvail)} 元不足一手短融（${Math.round(quotes.prices.PARK * LOT)} 元），留现金或做 1 天期国债逆回购`);
+  }
+
+  return { orders, notes, wanted, traded };
+}
+
+export function buildDecision(
+  portfolio: FiveEtfPortfolio,
+  quote: QuoteSnapshot,
+  pe: number,
+  peDate: string,
+  reviewMonth: string,
+  emergencyOnly = false,
+): { result: FiveEtfResult; changedBand: boolean; blocked: boolean; post: { lastSwitch: string | null; lastRebalance: string | null; spxGapSince: string | null } } {
+  const unchangedPost = {
+    lastSwitch: portfolio.lastSwitch,
+    lastRebalance: portfolio.lastRebalance,
+    spxGapSince: portfolio.spxGapSince,
+  };
+  const classified = classifyPE(pe, portfolio.activeBand);
+  const candidateBand = emergencyOnly ? portfolio.activeBand : classified.band;
+  const currentBand = portfolio.activeBand;
+  const changedBand = !!candidateBand && !!currentBand && candidateBand !== currentBand;
+  const cooldown = monthDiff(portfolio.lastSwitch, reviewMonth);
+  const blocked = changedBand && cooldown !== null && cooldown < COOLDOWN_MONTHS;
+  const activeBand = blocked ? currentBand : candidateBand;
+  const notes: string[] = [];
+  const bandReason = emergencyOnly
+    ? '日常检查沿用当前执行档位；档位变化只在月末月检时评估'
+    : classified.reason;
+
+  if (!activeBand) {
+    return {
+      result: {
+        status: 'needs_setup', updatedAt: new Date().toISOString(), quoteDate: quote.asOf,
+        peDate, pe, candidateBand, activeBand: null, bandName: '需初始化', bandReason: classified.reason,
+        targetWeights: {}, currentWeights: {}, totalValue: 0,
+        premium: quote.iopvSPX ? quote.prices.SPX / quote.iopvSPX - 1 : null,
+        mode: null, orders: [], notes: ['PE 位于临界缓冲区或当前档位未配置；请先在页面录入实际执行档位和持仓'],
+      }, changedBand: false, blocked: false, post: unchangedPost,
+    };
+  }
+  if (blocked) {
+    notes.push(`档位已变（${BAND_NAMES[currentBand!]} → ${BAND_NAMES[candidateBand!]}），但距上次切换仅 ${cooldown} 个月（冷却期 ${COOLDOWN_MONTHS} 个月），本月仍按${BAND_NAMES[currentBand!]}执行`);
+  }
+
+  const targets = TARGETS[activeBand];
+  const values = portfolioValue(portfolio, quote);
+  const premium = quote.iopvSPX && quote.iopvSPX > 0 ? quote.prices.SPX / quote.iopvSPX - 1 : null;
+
+  // ② ③ 标普溢价闸门 + 缺口落点：所有 mode 都走（对齐 five_leg.py 步骤 ②③，包括 mode=null 时）
+  const spxTarget = targets.SPX * values.total;
+  let spxAllow = Math.max(spxTarget - values.marketValue.SPX, 0);
+  if (spxAllow < quote.prices.SPX * LOT) {
+    spxAllow = 0;
+  } else if (premium == null) {
+    notes.push('513500 缺 IOPV，溢价无法判定，按 >4% 处理：本月不买');
+    spxAllow = 0;
+  } else if (premium > PREM_LIMIT) {
+    notes.push(`513500 溢价 ${(premium * 100).toFixed(1)}% > 4%，本月不买标普`);
+    spxAllow = 0;
+  } else if (premium > PREM_BUY) {
+    const cap = spxTarget / 3;
+    if (spxAllow > cap) {
+      notes.push(`513500 溢价 ${(premium * 100).toFixed(1)}% 在 2–4%，单次最多补该腿 1/3（上限 ${Math.round(cap)} 元）`);
+      spxAllow = cap;
+    }
+    notes.push(`溢价 ${(premium * 100).toFixed(1)}%：可买场内但限量；同时查 050025 / 161125 场外份额是否已恢复申购，恢复申购才走场外（溢价本身不是改买场外的理由）`);
+  }
+
+  let gap = spxTarget - values.marketValue.SPX - spxAllow;
+  const wantedSPX = values.marketValue.SPX + spxAllow;
+  if (gap < MIN_TRADE) gap = 0;
+  let parkTarget = 0;
+  let bondExtra = 0;
+  let gapSince = portfolio.spxGapSince;
+  if (gap > 0) {
+    if (!gapSince) gapSince = reviewMonth;
+    const waitMonths = monthDiff(gapSince, reviewMonth) ?? 0;
+    if (waitMonths < TIER1) {
+      parkTarget = gap;
+      notes.push(`标普缺口 ${Math.round(gap)} 元先停短融（已停 ${waitMonths} 个月，满 ${TIER1} 个月转国债）`);
+    } else if (waitMonths < TIER2) {
+      bondExtra = gap;
+      notes.push(`标普缺口 ${Math.round(gap)} 元已停 ${waitMonths} 个月，本档可放十年国债 511260`);
+    } else {
+      parkTarget = gap;
+      notes.push(`标普缺口已停满 ${waitMonths} 个月，不再二次替代，继续躺短融等溢价回落，每年 12 月重评是否补回 15%`);
+    }
+  } else {
+    gapSince = null;
+  }
+
+  const deviations = (Object.keys(targets) as Array<keyof typeof targets>).map(
+    (leg) => Math.abs((values.currentWeights[leg] ?? 0) - targets[leg]),
+  );
+  const maxDeviation = Math.max(...deviations);
+
+  let mode: 'switch' | 'rebalance' | 'emergency' | null = null;
+  if (!emergencyOnly && changedBand && !blocked) mode = 'switch';
+  if (mode === null && values.total > 0 && values.total >= MIN_TOTAL_FOR_REBALANCE) {
+    if (emergencyOnly) {
+      if (maxDeviation >= 0.10) {
+        mode = 'emergency';
+        notes.push(`单腿偏离 ${(maxDeviation * 100).toFixed(1)}pp ≥ 10pp，触发非月末例外检查`);
+      }
+    } else if (!isQuarterEnd(reviewMonth)) {
+      notes.push(`非季度末（${reviewMonth}），5pp 权重带本月不检查`);
+    } else if (maxDeviation >= BAND_ABS) {
+      mode = 'rebalance';
+      notes.push(`权重带触发：最大偏离 ${(maxDeviation * 100).toFixed(1)}pp ≥ 5pp`);
+    } else {
+      notes.push(`权重带未触发：最大偏离 ${(maxDeviation * 100).toFixed(1)}pp < 5pp`);
+    }
+  } else if (mode === null && values.total > 0) {
+    notes.push(`总市值 ${Math.round(values.total)} 元 < 6 万，只认档位开关、不做 5pp 权重带`);
+  }
+  if (!emergencyOnly && mode === null && values.total > 0 && portfolio.cash >= MIN_TRADE && portfolio.cash / values.total >= 0.02) {
+    notes.push('账户有未配置现金；监控不会自行按比例投入，请按分批建仓计划核对');
+  }
+
+  let orders: Order[] = [];
+  const targetWeights: Partial<Record<Leg, number>> = { ...targets };
+  if (mode && values.total > 0) {
+    const orderResult = calcOrders(
+      portfolio, quote, values.total, values.marketValue, targets, mode,
+      { spx: wantedSPX, bondExtra, park: values.marketValue.PARK + parkTarget },
+    );
+    orders = orderResult.orders;
+    notes.push(...orderResult.notes);
+    // 对齐 five_leg.py:242：只要调仓金额不足 3,000（含 0），本次不执行、mode 降级
+    if (orderResult.traded < MIN_TRADE) {
+      notes.push(`本次调仓金额 ${Math.round(orderResult.traded)} 元 < ${MIN_TRADE} 元，按最小交易额规则本月不做`);
+      orders = [];
+      mode = null;
+    }
+  }
+
+  const hasPositions = Object.values(portfolio.positions).some((shares) => shares > 0) || portfolio.cash > 0;
+  if (!hasPositions) {
+    mode = null;
+    orders = [];
+    notes.push('持仓尚未录入，请在页面填写实际份额和现金后再生成清单');
+  }
+
+  // 状态回写（对齐 five_leg.py 的 _post：在最小交易额降级之后计算，避免把未成交的 switch 记成 lastSwitch）
+  const post = {
+    lastSwitch: mode === 'switch' ? reviewMonth : portfolio.lastSwitch,
+    lastRebalance: mode === 'rebalance' || mode === 'emergency' ? reviewMonth : portfolio.lastRebalance,
+    spxGapSince: gapSince,
+  };
+
+  const result: FiveEtfResult = {
+    status: hasPositions ? 'ready' : 'needs_setup',
+    updatedAt: new Date().toISOString(), quoteDate: quote.asOf,
+    peDate, pe, candidateBand, activeBand, bandName: BAND_NAMES[activeBand],
+    bandReason, targetWeights, currentWeights: values.currentWeights,
+    totalValue: Math.round(values.total * 100) / 100, premium, mode, orders, notes,
+  };
+  return { result, changedBand, blocked, post };
+}
+
+/** 五腿邮件正文（纯文本）。 */
+export function formatEmail(result: FiveEtfResult, reviewMonth: string): string {
+  const lines = [
+    `五腿组合月检 ${reviewMonth}`,
+    `沪深300 PE-TTM：${result.pe ?? '—'}（PE 日期 ${result.peDate ?? '—'}；ETF 行情日期 ${result.quoteDate ?? '—'}）`,
+    `当前执行档位：${result.bandName}`,
+    `目标权重：${Object.entries(result.targetWeights).filter(([leg]) => leg !== 'PARK').map(([leg, weight]) => `${LEG_INFO[leg as Leg].name} ${Math.round((weight ?? 0) * 100)}%`).join(' / ') || '—'}`,
+    `513500 溢价：${result.premium == null ? '无法判断' : `${(result.premium * 100).toFixed(2)}%`}`,
+  ];
+  if (result.orders.length) {
+    lines.push('建议清单（仅建议，不自动下单）：');
+    for (const order of result.orders) {
+      lines.push(`${order.side} ${order.name} ${order.shares} 份，约 ${Math.round(order.amount)} 元，参考价 ${order.price.toFixed(3)}`);
+    }
+  } else {
+    lines.push('本次没有可执行清单。');
+  }
+  for (const note of result.notes) lines.push(`• ${note}`);
+  lines.push('历史回测不代表未来收益；请核对行情、持仓及交易限制后自行决定。');
+  return lines.join('\n');
+}

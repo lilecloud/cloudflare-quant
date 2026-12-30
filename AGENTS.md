@@ -38,17 +38,26 @@ node --check pages/public/monitor.js
 
 ```
 core/                    @quant/core 共享包（npm workspace，TS 直接打包，无构建器）
-  src/                   time/cache/instruments/keys/rules/types 基础层（data/notify/strategy 后续迁入）
+  src/                   基础层：time / cache / instruments / keys / rules / types
+  src/data/              数据基座（Phase 1）
+    sources/             各数据源实现：csindex（中证）/ treasury（东财国债）/ quotes（腾讯+东财行情）
+    store.ts             统一存储：序列增量合并、JSON 读写、TTL
+    read.ts              统一读接口（策略与 API 只从这里取数）+ 分位/利差计算 + 指数快照
+    five-etf-store.ts    五腿 five_etf:* 持久化与持仓校验
+  src/notify/            统一推送（Phase 3）：send（Resend）/ templates / signal / outbox
+  src/strategy/          纯决策层（Phase 4）：five-etf.ts（无 fetch、无 KV、无 env）
 pages/
   functions/api/    /api/* 路由（indexes / rules / results / five-etf）
-  functions/_lib/   页面侧数据逻辑（csindex）
+  functions/_lib/   页面侧辅助（原 csindex 副本已删除，直接用 core）
   public/           index.html / five-etf.html / five-etf.js / monitor.html / monitor.js
   wrangler.toml     Pages 配置（KV 绑定）
 worker/
   src/index.ts      scheduled 入口
-  src/lib/          monitoring / five-etf / treasury / notify / csindex / spread
+  src/lib/          I/O 编排（monitoring / five-etf）+ 薄适配层（csindex / treasury / spread / notify 只是转出口）
   wrangler.toml     Worker 配置（cron + KV + vars）
 ```
+
+**分层铁律**：`sources` 只负责取与归一；`store/read` 是唯一存储与读入口；`strategy` 只吃归一后的数据、只吐结论，禁止 fetch / 直读 KV / 读 env；`notify` 是唯一发送出口。`worker/src/lib/{csindex,treasury,spread,notify}.ts` 均为转出口薄壳，实现不要写回那里。
 
 ## 指标 / 规则 / 信号
 
@@ -91,18 +100,20 @@ worker/
 
 ## 邮件通知
 
-- `worker/src/lib/notify.ts`，信号变化时经 **Resend** HTTP API 发送，正文含底层数据与命中原因；五腿组合邮件经 `sendFiveEtfEmail`（纯文本）。
+- 唯一发送出口是 `core/src/notify/send.ts` 的 `sendEmail`（Resend HTTP API）；信号汇总邮件由 `notify/signal.ts` 的 `sendAlertEmail` 组装模板；五腿邮件是纯文本，经 outbox 排队。
+- outbox（`core/src/notify/outbox.ts`）：先写 `mail:pending:<eventKey>`，发送成功才写 `mail:sent:<eventKey>`（TTL 400 天）并删待发，保证中途失败不丢信、同一事件永不重复发。
 - secret：`RESEND_API_KEY`（`cd worker && npx wrangler secret put RESEND_API_KEY`）；vars：`ALERT_TO` / `ALERT_FROM`。
 - **手动重跑监控**：`GET https://quant.lile-0126.workers.dev/__run`（worker 的 fetch 入口，返回各规则 value/signal/detail；国内需走代理访问 workers.dev）。等价于一次 cron，会写 `results` KV。
 - **手动重跑五腿策略**：`GET https://quant.lile-0126.workers.dev/__run-five-etf`。
 - Resend 免费无域名时只能发到注册邮箱。
 
-## 五腿组合（worker/src/lib/five-etf.ts）
+## 五腿组合（core/src/strategy/five-etf.ts 纯决策 + worker/src/lib/five-etf.ts I/O）
 
 - 与信号监控共用 cron（scheduled 里先跑 `runMonitor` 再跑 `runFiveEtf`）。
-- PE 复用 `PE_HISTORY` 的 `pe:000300`；ETF 价格 / IOPV 取腾讯行情（GBK 解码，字段解析同 `5-etf/`），腾讯失败自动降级东财 ulist.np（无 IOPV → 溢价置 null → 按 >4% 不买标普）。
-- 状态全部在 `MONITOR_KV` 的 `five_etf:*` 前缀：`portfolio`（持仓配置）/ `state`（月检进度、pendingBand、冷却、溢价与偏离签名、dataIssueOpen）/ `latest`（日更展示）/ `lastReview`（最近一次月检清单，不被次日覆盖）/ `history`（近 50 次月检）/ `quotes:<date>`（行情快照，TTL 400 天，含腾讯 PE 参考值）/ `mail:pending:*`、`mail:sent:*`（outbox）。
-- Pages `/api/five-etf` 只读写 `five_etf:portfolio / latest / lastReview / history / state`，不参与计算；KEY 常量与 worker 侧必须保持一致。PUT 保存后清空 `pendingBand / pendingSince / lastEmergencySignature / lastPremiumClass`。
+- **纯决策**（`classifyPE` / `calcOrders` / `buildDecision` / `formatEmail` 与全部阈值常量）在 `core/src/strategy/five-etf.ts`；`worker/src/lib/five-etf.ts` 只做取数 → 调决策 → 落状态 → 发通知，并把这些函数原样转出口（对拍脚本仍按该路径打包）。
+- PE 复用 `PE_HISTORY` 的 `pe:000300`（经 `data/read.getPEHistory` 增量拉取）；ETF 价格 / IOPV 走 `data/sources/quotes`（腾讯 GBK 为主，失败降级东财 ulist.np → 无 IOPV → 溢价置 null → 按 >4% 不买标普）。
+- 状态全部在 `MONITOR_KV` 的 `five_etf:*` 前缀，读写统一经 `core/src/data/five-etf-store.ts`（key 只来自 `core/src/keys.ts`）：`portfolio`（持仓配置）/ `state`（月检进度、pendingBand、冷却、溢价与偏离签名、dataIssueOpen）/ `latest`（日更展示）/ `lastReview`（最近一次月检清单，不被次日覆盖）/ `history`（近 50 次月检）/ `quotes:<date>`（行情快照，TTL 400 天，含腾讯 PE 参考值）/ `mail:pending:*`、`mail:sent:*`（outbox）。
+- Pages `/api/five-etf` 只读写 `five_etf:portfolio / latest / lastReview / history / state`，不参与计算；校验与保存都调 core（`validatePortfolio` / `savePortfolio`），不再复制 key 常量。PUT 保存后清空 `pendingBand / pendingSince / lastEmergencySignature / lastPremiumClass`。
 - 阈值与手册一致：10 / 13 档位线、9.90–10.00 / 13.00–13.10 缓冲（仅当有历史档位）、6 个月冷却、季末 5pp、非月末单腿 10pp 例外、最小交易额 3000、溢价 2% / 4% 三档、缺口 0–3 月短融 / 3–6 月国债 / 满 6 月继续短融。
 - 月检在下月 PE 出现后按上月最后 PE 计算；数据缺失/过旧只发一次数据异常提醒（dataIssueOpen 标记），恢复后发恢复通知；不发买卖结论。
 - 切换建议进入 `pendingBand` 待确认：期间抑制非月末偏离预警；用户在页面把 activeBand 改成与建议一致即自动确认。
@@ -119,7 +130,9 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 - `run.mjs`：esbuild 打包 JS 引擎 + 父仓库 `5-etf/scripts/five_leg.py`（真相基线，勿改），对 11 个场景断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/回短融/清空/重计）。
 - `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、pendingBand 抑制与自愈、月检 lastReview 与状态回写、反向切换冷却阻挡、数据故障只报一次与恢复通知。
 - 依赖父仓库 `.venv/bin/python`（含 `duckdb` 外的纯标准库 five_leg）；换机器用 `FIVE_ETF_PYTHON=/path/to/python npm run parity` 覆盖。
+- 两个脚本仍以 `worker/src/lib/five-etf.ts` 为打包入口（该文件已转出口 core 的纯决策函数）；`state.mjs` 用路径桩替换 `./csindex` 与 `./notify`，因此这两个薄壳文件**不要改名或删掉**，也不要让 five-etf 绕过它们直接 import core 的同名能力。
 - 全部 PASS 才能改别处；**部署 Worker 前必跑**（`npx wrangler deploy --dry-run && npm run parity`）。
+- 真 workerd 冒烟（验证 xlsx/GBK 等 Node 跑不出来的能力）：用 miniflare 加载 esbuild（`platform=neutral`）打好的 `worker/src/index.ts`，请求 `/__run`、`/__run-five-etf`、`/__probe`。Node 里 xlsx 会报 `Dynamic require of "stream"`，那是 Node 打包假阳性，不是线上问题。
 
 ## 已知限制
 
@@ -139,10 +152,10 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 - 改动要落在对应位置：
   - 需要**用户访问**的 → `pages/`（functions/api + functions/_lib + public）
   - **定时计算**的 → `worker/`（src）
-- 共享基础逻辑（时间、HTTP 缓存、标的清单、KV key 注册表、规则与指标文案）已收敛到 `core/src/`，两侧 `import '@quant/core'`，不要再复制副本。
-- `csindex` / `treasury` 等数据采集逻辑目前在 `pages/functions/_lib/` 与 `worker/src/lib/` 仍各有一份（统一数据基座是后续阶段），改时评估两侧是否都要动。
+- 共享基础逻辑（时间、HTTP 缓存、标的清单、KV key 注册表、规则与指标文案、数据源、存储、读接口、推送、五腿纯决策）全部在 `core/src/`，worker 与 pages 一律 `import '@quant/core'`，不要再复制副本。
+- 取数只允许经 `core/src/data/read.ts`（新增数据源时在 `data/sources/` 加实现，再在 read.ts 暴露读函数），策略/API 不得自己 fetch 或直读 KV。
 - 改规则阈值或指标文案只改 `core/src/rules.ts`（`RULES` / `INDICATOR_DOCS`），无需改前端、无需动 KV。
-- 五腿 KV key 以 `core/src/keys.ts` 注册表为准；`five_etf:*` 前缀在五腿模块与 Pages API 完成收敛前仍各有一份，改 key 必须两边同步。
+- 改五腿决策逻辑只改 `core/src/strategy/five-etf.ts`；改持久化只改 `core/src/data/five-etf-store.ts`；KV key 一律加到 `core/src/keys.ts`。
 - 部署前一定一定一定要commit push代码，保证线上和github 仓库的代码一致
 - 部署：Pages `(cd pages && npx wrangler pages deploy public --project-name quant)`（**必须在 `pages/` 目录执行**，wrangler 才会编译上传 `functions/`；在仓库根 `deploy pages/public` 只传静态文件，API 和 `_middleware.ts` 都不会更新）；Worker `cd worker && npx wrangler deploy`。
 

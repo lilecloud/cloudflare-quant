@@ -22,6 +22,8 @@ export const PE_KEYS = {
   treasury10y: 'ty:10y',
   /** 行业指数每日刷新标记（yyyyMMdd）。 */
   metaLastUpdated: 'meta:last_updated',
+  /** 行业指数估值表快照（{date, items}）：页面只读快照，避免每次 HTTP 请求现场拉数重算。 */
+  indexesSnapshot: 'indexes:snapshot',
 } as const;
 
 /** MONITOR_KV 内的 key。 */
