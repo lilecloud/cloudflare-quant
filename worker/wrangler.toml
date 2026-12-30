@@ -3,8 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2025-04-01"
 
 # 定时 Worker：只负责 cron 计算 + 发邮件（workers.dev 被墙不影响服务端执行）
+# 北京 20:00（UTC 12:00）工作日运行：必须晚于中证当日 PE 发布（约 18:00 后）。
+# 中证接口按 query string 缓存，若在发布前请求过同一 URL，源站会长期返回截断响应，
+# 导致 PE 序列滞后一个交易日且当日手动重跑无法刷新。挪到发布后一次性解决。
 [triggers]
-crons = ["45 7 * * 1-5"]
+crons = ["0 12 * * 1-5"]
 
 [vars]
 ALERT_TO = "lile_0126@126.com"

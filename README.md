@@ -50,7 +50,7 @@ AGENTS.md
 | 指数估值 | `https://quant-el2.pages.dev/` |
 | 信号规则管理 / 运行状态 | `https://quant-el2.pages.dev/monitor` |
 | 五腿组合监控 | `https://quant-el2.pages.dev/five-etf` |
-| 定时计算（cron） | Worker `scheduled`，`45 7 * * 1-5`（UTC）= 北京 15:45 |
+| 定时计算（cron） | Worker `scheduled`，`0 12 * * 1-5`（UTC）= 北京 20:00（须晚于中证当日 PE 发布） |
 | 信号变化邮件通知 | Worker cron 内，经 Resend 发送 |
 
 ## 访问口令门（整站）
@@ -124,7 +124,7 @@ AGENTS.md
 `worker/src/lib/five-etf.ts` 在现有 cron 里运行（信号监控之后），复用了沪深300 PE 缓存（`PE_HISTORY` 的 `pe:000300`）和 Resend 通知：
 
 - 数据：ETF 价格 / 513500 IOPV 取腾讯行情（GBK）；腾讯失败自动降级东财 ulist.np，无 IOPV 时溢价置 null、按不买处理。PE 走中证指数（与信号监控同源，统一存 `PE_HISTORY`），腾讯 PE 仅记录快照对照。
-- **PE 新鲜度**：中证接口按 query string 缓存，cron（北京 15:45）早于当日 PE 发布（约 18:00 后），因此 PE 序列常态滞后 1 个交易日、月检清单相应晚 1 个交易日，当日傍晚手动重跑也拿不到当日 PE。详见《架构重构_Phase1-3-4_实施说明.md》§9 F1。
+- **PE 新鲜度**：中证接口按 query string 缓存，同一 URL 若在当日数据发布前被请求过会长期返回截断响应。cron 已挪到**北京 20:00**（晚于约 18:00 的发布时点）以规避，因此 PE 序列取当日值、月检在次月首个交易日即可触发。**不要把 cron 改回 15:45 之类的盘中/收盘即时点**，否则滞后复现。详见《架构重构_Phase1-3-4_实施说明.md》§9 F1。
 - 状态：`MONITOR_KV` 的 `five_etf:*` 前缀（portfolio / state / latest / lastReview / history / quotes:<date> / 邮件 outbox），不经 DuckDB。
 - 档位与缓冲：PE <10 买入档、10–13 中性档、>13 卖出档；有历史档位时 9.90–10.00 / 13.00–13.10 缓冲区维持原档，首月无历史档位按数值判档。
 - 执行约束：月末 PE 数据确认上月结束后才出月检；6 个月反向切换冷却期；季末 5pp 权重带；非月末单腿偏离 ≥10pp 例外（pendingBand 待确认期间抑制）；最小交易额 3,000 元。
