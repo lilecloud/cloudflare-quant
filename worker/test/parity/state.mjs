@@ -299,6 +299,70 @@ async function main() {
     check('P1-13 恢复原因写进 notes', latest.notes.some((n) => n.includes('恢复非月末偏离预警')), JSON.stringify(latest.notes));
   }
 
+  // ── 4g. N1①：连续 4 个月未确认 → pendingSince 保持首月不刷新 → 挂起月数真实累计，
+  //        第 4 次月检提示「已挂 3 个月」，第 5 次运行（日更）恢复偏离预警。
+  await wipe();
+  {
+    const m0 = shiftMonth(currentMonth, -4);
+    const m1 = shiftMonth(currentMonth, -3);
+    const m2 = shiftMonth(currentMonth, -2);
+    const m3 = prevMonth;
+    globalThis.__peHistory = [
+      { d: `${m0.replace('-', '')}30`, p: 9.5 },
+      { d: `${m1.replace('-', '')}30`, p: 9.5 },
+      { d: `${m2.replace('-', '')}30`, p: 9.5 },
+      { d: `${m3.replace('-', '')}30`, p: 9.5 },
+      { d: yesterday.replace(/-/g, ''), p: 9.5 },
+    ];
+    await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+    await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(m0, -1) }));
+    for (let i = 0; i < 4; i++) await runFiveEtf(env);
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
+    check('N1① 连续未确认时 pendingSince 保持首月', state.pendingSince === m0, JSON.stringify(state.pendingSince));
+    check('N1① 第 4 次月检提示已挂 3 个月', lastReview.notes.some((n) => n.includes('已挂 3 个月未确认')), JSON.stringify(lastReview?.notes));
+  }
+  await runFiveEtf(env); // 第 5 次：candidateReview=当月、latestPEMonth=当月 → 日更路径
+  {
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('N1① 挂满 3 个月后日更恢复偏离预警', latest.notes.some((n) => n.includes('恢复非月末偏离预警')), JSON.stringify(latest?.notes));
+    check('N1① 恢复预警时 pendingBand 仍在（未确认）', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
+  }
+
+  // ── 4h. N1②（日更兜底）：建议后 PE 反转回当前档 → 日更清空挂起建议
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 13.4 }];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -2) }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('N1② 日更：PE 反转后清空挂起建议', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+    check('N1② 日更：pendingSince 一并清空', (state.pendingSince ?? null) === null, JSON.stringify(state.pendingSince));
+  }
+
+  // ── 4i. N1②（月检路径）：建议后 PE 反转 → 下月月检清空挂起建议
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${shiftMonth(currentMonth, -2).replace('-', '')}30`, p: 9.5 },
+    { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
+    { d: yesterday.replace(/-/g, ''), p: 13.4 },
+  ];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(currentMonth, -3) }));
+  await runFiveEtf(env); // 月检 shiftMonth(currentMonth,-2)：建议 B → pendingBand=B
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('N1② 月检：先产生挂起建议 B', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
+  }
+  await runFiveEtf(env); // 月检 prevMonth：PE 13.4 回到 S → 建议作废 → 清空
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('N1② 月检：候选回到当前档后清空挂起建议', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+    check('N1② 月检：pendingSince 一并清空', (state.pendingSince ?? null) === null, JSON.stringify(state.pendingSince));
+  }
+
   // ── 5. 数据故障只报一次 + 恢复通知
   await wipe();
   globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];

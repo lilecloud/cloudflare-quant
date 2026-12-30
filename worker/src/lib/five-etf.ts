@@ -18,6 +18,7 @@ import {
   // 纯决策层常量与函数
   DEFAULT_PORTFOLIO, BAND_NAMES, TARGETS, LEG_ORDER, LEG_INFO,
   MIN_TOTAL_FOR_REBALANCE, PREM_BUY, PREM_LIMIT, LOT, PENDING_ALERT_MONTHS, COOLDOWN_MONTHS,
+  BUF_LO, BUF_HI,
   buildDecision, classifyPE, calcOrders, formatEmail,
   type Band, type FiveEtfPortfolio, type FiveEtfResult, type Order,
   type QuoteSnapshot, type Leg, type RuntimeState, type PEItem,
@@ -217,6 +218,13 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     latestPortfolio.spxGapSince = decision.post.spxGapSince;
     await writePortfolio(kv, latestPortfolio);
 
+    // N1②：候选档回到当前档（PE 反转、建议作废）→ 清空挂起状态，
+    // 否则挂起建议残留会让「挂 ≥3 个月恢复预警」在错误场景触发、并给出过时文案。
+    if (!decision.changedBand && runtime.pendingBand) {
+      runtime.pendingBand = null;
+      runtime.pendingSince = null;
+    }
+
     // 建议挂起提示：让用户知道这条建议挂了多久、以及不确认不会占用冷却
     if (runtime.pendingBand && runtime.pendingSince) {
       const hung = monthDiff(runtime.pendingSince, candidateReview) ?? 0;
@@ -228,8 +236,12 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     }
 
     if (decision.changedBand && !decision.blocked && result.mode === 'switch') {
+      // N1①：pendingSince 只在「新的挂起建议」出现时置位（首月）；同一条建议每月重提时不刷新，
+      // 否则每月重提都会把挂起月数归零，PENDING_ALERT_MONTHS 永远达不到、挂起提示恒显「已挂 1 个月」。
+      if (runtime.pendingBand !== result.activeBand || !runtime.pendingSince) {
+        runtime.pendingSince = candidateReview;
+      }
       runtime.pendingBand = result.activeBand;
-      runtime.pendingSince = candidateReview;
     }
     await writeState(kv, runtime);
     await writeLastReview(kv, result); // P1-4：月检清单不被次日覆盖
@@ -254,6 +266,20 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
       fresh.spxGapSince = displayDecision.post.spxGapSince;
       await writePortfolio(kv, fresh);
       portfolio.spxGapSince = displayDecision.post.spxGapSince;
+    }
+
+    // N1②（日更兜底）：PE 反转、按数值判档已回到当前档且不在缓冲带 → 挂起的切换建议作废。
+    // 月检要到下月 PE 出现才审核上月，期间的日常运行靠这里及时清空，避免残留建议
+    // 在「挂 ≥3 个月」后恢复偏离预警时给出已经过时的文案。
+    if (runtime.pendingBand) {
+      const live = classifyPE(latestPE.p, portfolio.activeBand);
+      const inBuffer = (latestPE.p >= BUF_LO[0] && latestPE.p <= BUF_LO[1]) ||
+        (latestPE.p >= BUF_HI[0] && latestPE.p <= BUF_HI[1]);
+      if (!inBuffer && live.band === portfolio.activeBand) {
+        runtime.pendingBand = null;
+        runtime.pendingSince = null;
+        await writeState(kv, runtime);
+      }
     }
 
     const pendingMonths = runtime.pendingSince ? monthDiff(runtime.pendingSince, currentMonth) : null;

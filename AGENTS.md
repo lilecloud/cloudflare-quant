@@ -125,7 +125,7 @@ worker/
 - **引擎进度字段单一写者（P1-14）**：`lastSwitch / lastRebalance / spxGapSince` 三个字段，PUT 只在 `confirm === true`（采信 body 传的月份）或 `activeBand` 真的变了（`lastSwitch` 记当月）时才动；**普通保存一律保留 KV 已存值**，否则开着旧标签页保存就会用加载时的旧值/null 覆盖引擎刚写的值。页面上这三个输入框都是 `readonly`、`collectForm()` 不提交它们。`spxGapSince` 仍允许 API 显式传值以便回填历史缺口起始月。
 - 阈值与手册一致：10 / 13 档位线、9.90–10.00 / 13.00–13.10 缓冲（仅当有历史档位）、6 个月冷却、季末 5pp、非月末单腿 10pp 例外、最小交易额 3000、溢价 2% / 4% 三档、缺口 0–3 月短融 / 3–6 月国债 / 满 6 月继续短融。
 - 月检在下月 PE 出现后按上月最后 PE 计算；数据缺失/过旧只发一次数据异常提醒（dataIssueOpen 标记），恢复后发恢复通知；不发买卖结论。
-- 切换建议进入 `pendingBand` 待确认：期间抑制非月末偏离预警；用户在页面把 activeBand 改成与建议一致即自动确认。**挂起 ≥ `PENDING_ALERT_MONTHS`（3）个月仍未确认则恢复偏离预警**，并在 notes 里写明原因，避免漏执行后长期没有任何提醒。
+- 切换建议进入 `pendingBand` 待确认：期间抑制非月末偏离预警；用户在页面把 activeBand 改成与建议一致即自动确认。**挂起 ≥ `PENDING_ALERT_MONTHS`（3）个月仍未确认则恢复偏离预警**，并在 notes 里写明原因，避免漏执行后长期没有任何提醒。`pendingSince` 只在**新的挂起建议**出现时置位（同一条建议每月重提不刷新，挂起月数才真实累计）；当候选档回到当前档（PE 反转、建议作废）时，月检与日更两条路径都会清空 `pendingBand/pendingSince`，避免残留建议触发过时的恢复预警文案。
 - **`lastSwitch` 只记录「真的换了档」（P1-13）**：`decision.post.lastSwitch` 是「假设你照清单成交了」的投影（与 `five_leg.py` 的 `_post` 同义，基线本身不落盘），**月检分支绝不回写它**。写入只走确认通道：页面「确认已按建议成交」（PUT `lastSwitch=pendingSince, confirm:true`）或用户直接改 `activeBand`（记当月）。未确认 → `lastSwitch` 不变 → 冷却不成立 → **每月月检继续重提**，并把「已挂 N 个月未确认」写进 notes。纯决策层的 `post` 语义不要改，`run.mjs` 拿它跟 Python 逐项对拍。
 - **缺口计时在日更路径也要落盘（P1-14）**：日常分支发现 `post.spxGapSince` 与已存值不同（null→月份 / 月份→null）就重读 KV 后只 patch 这一个字段。否则缺口若在月中出现，起算点要等下次月检，最多晚一个月，期间「已停 N 个月」与停放档位都按 0 月算。
 - 首次运行（无 activeBand）自动按 PE 数值初始化档位并发初始化邮件；持仓未录入前 status=needs_setup、无清单。
@@ -140,7 +140,7 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-write
 ```
 
 - `run.mjs`：esbuild 打包 JS 引擎 + 父仓库 `5-etf/scripts/five_leg.py`（真相基线，勿改），对 11 个场景断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/回短融/清空/重计）。
-- `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、pendingBand 抑制与自愈、月检 lastReview 与状态回写、反向切换冷却阻挡、数据故障只报一次与恢复通知；另覆盖 P1-13（月检不写 lastSwitch、未确认继续重提、挂起月数进 notes、挂 3 个月恢复预警）与 P1-14（日更缺口出现即置位、补上即清空、日更不碰 lastSwitch）。`__spxIopv` 桩变量可把标普溢价调到 0 来验证缺口被买掉后的清空。
+- `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、pendingBand 抑制与自愈、月检 lastReview 与状态回写、反向切换冷却阻挡、数据故障只报一次与恢复通知；另覆盖 P1-13（月检不写 lastSwitch、未确认继续重提、挂起月数进 notes、挂 3 个月恢复预警）与 P1-14（日更缺口出现即置位、补上即清空、日更不碰 lastSwitch），以及 N1 连续 4 个月未确认的连续性（pendingSince 保持首月、第 4 个月恢复预警）与建议作废清空（日更/月检两条路径）。`__spxIopv` 桩变量可把标普溢价调到 0 来验证缺口被买掉后的清空。
 - `pages/test/put-writer.mjs`：esbuild 打包 Pages `functions/api/five-etf.ts` + miniflare 内存 KV，直接调 `onRequestPut`，守引擎进度字段单一写者（旧标签页普通保存不覆盖、确认采信建议月份、改档位记当月、显式回填 spxGapSince 被采信）。
 - 依赖父仓库 `.venv/bin/python`（含 `duckdb` 外的纯标准库 five_leg）；换机器用 `FIVE_ETF_PYTHON=/path/to/python npm run parity` 覆盖。
 - 两个脚本仍以 `worker/src/lib/five-etf.ts` 为打包入口（该文件已转出口 core 的纯决策函数）；`state.mjs` 用路径桩替换 `./csindex` 与 `./notify`，因此这两个薄壳文件**不要改名或删掉**，也不要让 five-etf 绕过它们直接 import core 的同名能力。
