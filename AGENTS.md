@@ -27,7 +27,7 @@ Cloudflare 量化监控项目，**双项目结构**：
 
 ```bash
 npm install                        # 依赖（两个项目共用根 node_modules）
-npx wrangler pages deploy pages/public --project-name quant --commit-dirty=true   # 部署 Pages
+(cd pages && npx wrangler pages deploy public --project-name quant --commit-dirty=true)   # 部署 Pages（必须在 pages/ 目录，否则不传 Functions bundle，API 与口令门全失效）
 cd worker && npx wrangler deploy   # 部署 Worker（cron）
 npx wrangler deploy --dry-run      # 在 worker/ 下：只打包不部署
 npx wrangler dev --test-scheduled  # 在 worker/ 下：本地跑 cron
@@ -141,5 +141,5 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 - 改默认规则要同步：`worker/src/lib/rules.ts` 和 `pages/functions/_lib/rules.ts` 的 `DEFAULT_RULES`、`pages/public/monitor.js` 的 `RULE_DOCS`、线上 KV `rules`。
 - 五腿策略的 KV key 常量（`five_etf:*`）在 `worker/src/lib/five-etf.ts` 与 `pages/functions/api/five-etf.ts` 各有一份，改 key 必须两边同步。
 - 部署前一定一定一定要commit push代码，保证线上和github 仓库的代码一致
-- 部署：Pages `npx wrangler pages deploy pages/public --project-name quant`；Worker `cd worker && npx wrangler deploy`。
+- 部署：Pages `(cd pages && npx wrangler pages deploy public --project-name quant)`（**必须在 `pages/` 目录执行**，wrangler 才会编译上传 `functions/`；在仓库根 `deploy pages/public` 只传静态文件，API 和 `_middleware.ts` 都不会更新）；Worker `cd worker && npx wrangler deploy`。
 
