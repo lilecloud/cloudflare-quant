@@ -2,8 +2,11 @@
 // 1. 首次运行自动初始化档位 + 初始化邮件，持仓未录前 status=needs_setup
 // 2. pendingBand 待确认期间不发非月末偏离预警
 // 3. 用户改档位后 pendingBand 自愈清空
-// 4. 月检 switch：写 lastReview + pendingBand/pendingSince + 月检邮件
+// 4. 月检 switch：写 lastReview + pendingBand/pendingSince + 月检邮件（但不写 lastSwitch）
 // 5. 同一数据故障连跑 3 次只发 1 封；恢复后发 1 封“已恢复”
+// 6. P1-13：未确认的切换不占冷却，下月继续重提；挂起月数写进 notes
+// 7. P1-14：日更缺口出现即置 spxGapSince、缺口补上即清空；日更不碰 lastSwitch
+// 8. P1-13 配套：切换建议挂 ≥3 个月未确认，恢复非月末偏离预警
 
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
@@ -19,6 +22,7 @@ const REPO_ROOT = resolve(HERE, '../../..');
 globalThis.__sentEmails = [];
 globalThis.__marketDown = false;
 globalThis.__peHistory = [];
+globalThis.__spxIopv = 2.3425; // 默认溢价≈11%（>4% 不买标普）；调成 2.6 则溢价 0、缺口被买掉
 
 // ---------------------------------------------------------------- fetch 桩
 
@@ -67,7 +71,7 @@ function installFetch(quoteDate, indexPe) {
       return new Response(indexLine(indexPe), { status: 200 });
     }
     if (u.includes('qt.gtimg.cn')) {
-      const body = LEGS.map((s) => tencentLine(s, PRICES[s], ts, s === 'sh513500' ? 2.3425 : null)).join('');
+      const body = LEGS.map((s) => tencentLine(s, PRICES[s], ts, s === 'sh513500' ? globalThis.__spxIopv : null)).join('');
       return new Response(body, { status: 200 });
     }
     if (u.includes('push2.eastmoney.com')) {
@@ -127,16 +131,13 @@ async function main() {
   const today = chinaDate();
   const yesterday = shiftDays(today, -1);
   const currentMonth = yesterday.slice(0, 7);
-  const prevMonth = (() => {
-    const [y, m] = currentMonth.split('-').map(Number);
-    const idx = y * 12 + m - 2;
+  const shiftMonth = (base, delta) => {
+    const [y, m] = base.split('-').map(Number);
+    const idx = y * 12 + m - 1 + delta;
     return `${Math.floor(idx / 12)}-${String(idx % 12 + 1).padStart(2, '0')}`;
-  })();
-  const lastReviewSeed = (() => {
-    const [y, m] = prevMonth.split('-').map(Number);
-    const idx = y * 12 + m - 2;
-    return `${Math.floor(idx / 12)}-${String(idx % 12 + 1).padStart(2, '0')}`;
-  })();
+  };
+  const prevMonth = shiftMonth(currentMonth, -1);
+  const lastReviewSeed = shiftMonth(currentMonth, -2);
 
   async function wipe() {
     const keys = ['five_etf:portfolio', 'five_etf:state', 'five_etf:latest', 'five_etf:lastReview', 'five_etf:history'];
@@ -145,6 +146,7 @@ async function main() {
     for (const key of mails.keys) await kv.delete(key.name);
     globalThis.__sentEmails = [];
     globalThis.__marketDown = false;
+    globalThis.__spxIopv = 2.3425;
   }
 
   const realPortfolio = {
@@ -206,7 +208,7 @@ async function main() {
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
     check('P1-4 月检清单写入 lastReview', lastReview && lastReview.reviewMonth === prevMonth, lastReview ? lastReview.reviewMonth : 'null');
     check('P0-2 切换进入 pendingBand(S)', state.pendingBand === 'S' && state.pendingSince === prevMonth, JSON.stringify(state));
-    check('P0-4 月检回写 lastSwitch', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+    check('P1-13 月检不写 lastSwitch（建议≠成交）', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
     check('P0-4 缺口出现自动置 spxGapSince', portfolio.spxGapSince === prevMonth, JSON.stringify(portfolio.spxGapSince));
     check('P0-4 不覆盖用户档位（activeBand 仍 N）', portfolio.activeBand === 'N', JSON.stringify(portfolio.activeBand));
     check('月检邮件已发', sentSubjects().some((s) => s.includes(`${prevMonth} 月检`)));
@@ -244,6 +246,57 @@ async function main() {
     check('冷却期原因写进 notes', latest.notes.some((n) => n.includes('冷却期')), JSON.stringify(latest.notes));
     check('lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
     check('被挡住的切换不设 pendingBand', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+  }
+
+  // ── 4d. P1-13：建议没确认 → 不占冷却，月检继续重提，并提示挂了多久
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
+    { d: yesterday.replace(/-/g, ''), p: 13.08 },
+  ];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'N', lastSwitch: null }));
+  await kv.put('five_etf:state', JSON.stringify({
+    lastReviewMonth: lastReviewSeed, pendingBand: 'S', pendingSince: lastReviewSeed,
+  }));
+  await runFiveEtf(env);
+  {
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
+    check('P1-13 未确认则继续出切换清单', lastReview.mode === 'switch' && lastReview.orders.length > 0, JSON.stringify(lastReview?.mode));
+    check('P1-13 未确认期间 lastSwitch 仍为空', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
+    check('P1-13 挂起月数写进 notes', lastReview.notes.some((n) => n.includes('已挂 1 个月未确认')), JSON.stringify(lastReview.notes));
+  }
+
+  // ── 4e. P1-14：缺口计时在日更路径也要落盘（出现即置位、补上即清空）
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth }));
+  await runFiveEtf(env);
+  {
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    check('P1-14 日更缺口出现即置 spxGapSince', portfolio.spxGapSince === currentMonth, JSON.stringify(portfolio.spxGapSince));
+    check('P1-14 日更不写 lastSwitch', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
+  }
+  globalThis.__spxIopv = 2.6; // 溢价归零 → 缺口被买掉
+  await runFiveEtf(env);
+  {
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    check('P1-14 缺口补上后 spxGapSince 清空', portfolio.spxGapSince === null, JSON.stringify(portfolio.spxGapSince));
+  }
+
+  // ── 4f. P1-13 配套：建议挂 ≥3 个月未确认 → 恢复非月末偏离预警
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({
+    lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -3),
+  }));
+  await runFiveEtf(env);
+  {
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    check('P1-13 挂 3 个月后恢复偏离预警邮件', sentSubjects().some((s) => s.includes('非月末单腿偏离')), JSON.stringify(sentSubjects()));
+    check('P1-13 恢复原因写进 notes', latest.notes.some((n) => n.includes('恢复非月末偏离预警')), JSON.stringify(latest.notes));
   }
 
   // ── 5. 数据故障只报一次 + 恢复通知

@@ -122,8 +122,8 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
           <option value="S">卖出档（PE &gt; 13）</option>
         </select>
       </div>
-      <div><label>最近一次档位切换月份（YYYY-MM，从未切换留空）</label><input type="text" id="last-switch" placeholder="2026-12"></div>
-      <div><label>最近一次季末再平衡月份（YYYY-MM，留空）</label><input type="text" id="last-rebalance" placeholder=""></div>
+      <div><label>最近一次档位切换月份（引擎维护，只读；点「确认已按建议成交」或改档位时写入）</label><input type="text" id="last-switch" placeholder="" readonly></div>
+      <div><label>最近一次季末再平衡月份（引擎维护，只读）</label><input type="text" id="last-rebalance" placeholder="" readonly></div>
       <div><label>标普缺口起始月份（引擎自动维护，只读）</label><input type="text" id="spx-gap-since" placeholder="" readonly></div>
       <div class="actions">
         <button type="submit" class="btn primary" id="btn-save">保存配置</button>

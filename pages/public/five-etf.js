@@ -153,9 +153,8 @@ function collectForm() {
     positions,
     cash: Number($('cash').value || 0),
     activeBand: $('band').value || null,
-    lastSwitch: $('last-switch').value.trim() || null,
-    lastRebalance: $('last-rebalance').value.trim() || null,
-    // spxGapSince 引擎自动维护，页面不提交（后端保留已存值）
+    // lastSwitch / lastRebalance / spxGapSince 都是引擎进度，页面只展示不提交，
+    // 避免旧标签页保存时覆盖引擎刚写的值。只有「确认已按建议成交」会显式传 lastSwitch。
   };
 }
 

@@ -10,7 +10,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
-    "parity": "node worker/test/parity/run.mjs && node worker/test/parity/state.mjs"
+    "parity": "node worker/test/parity/run.mjs && node worker/test/parity/state.mjs && node pages/test/put-writer.mjs"
   },
   "dependencies": {
     "xlsx": "^0.18.5"

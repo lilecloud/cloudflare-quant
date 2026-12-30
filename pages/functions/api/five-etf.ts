@@ -1,7 +1,7 @@
 // 五腿组合：读取 Worker cron 写入的展示状态 / 保存持仓配置。
 // 计算在 worker/src/lib/five-etf.ts（纯决策在 @quant/core）；Pages 只通过统一存储层读写 KV，
 // key 常量与校验规则都来自 @quant/core，不再在本文件复制一份。
-import { getFiveEtfView, validatePortfolio, savePortfolio, readPortfolio, writePortfolio } from '@quant/core';
+import { getFiveEtfView, validatePortfolio, savePortfolio, readPortfolio, writePortfolio, monthOf, chinaDateStr } from '@quant/core';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -35,10 +35,24 @@ export async function onRequestPut(context: any): Promise<Response> {
   }
 
   const stored = await readPortfolio(kv);
-  // P1-11：spxGapSince 由 Worker 引擎维护；页面不提交时保留已存值。
+  const bandChanged = (stored.activeBand ?? null) !== (body?.activeBand ?? null);
+  const confirmed = body?.confirm === true;
+
+  // P1-14：引擎进度字段单一写者。lastSwitch / lastRebalance / spxGapSince 由 Worker 与
+  // 「确认已成交」通道维护，普通保存（只改份额/现金）一律保留已存值，
+  // 否则开着旧标签页保存就会用加载时的旧值覆盖引擎刚写的值，冷却与缺口计时一起丢。
   const merged = {
     ...body,
     spxGapSince: body?.spxGapSince !== undefined ? body.spxGapSince : (stored?.spxGapSince ?? null),
+    lastRebalance: confirmed && body?.lastRebalance !== undefined
+      ? body.lastRebalance
+      : (stored?.lastRebalance ?? null),
+    // 确认成交：用确认通道传来的建议月份；用户直接改档位：切换就发生在当月；其余保留。
+    lastSwitch: confirmed && body?.lastSwitch !== undefined
+      ? body.lastSwitch
+      : bandChanged
+        ? (body?.lastSwitch ?? monthOf(chinaDateStr()))
+        : (stored?.lastSwitch ?? null),
   };
   const portfolio = validatePortfolio(merged);
   if (!portfolio) {
@@ -47,8 +61,7 @@ export async function onRequestPut(context: any): Promise<Response> {
 
   // P1-10：只有档位真的变了、或用户明确点「确认已成交」时，才清空待确认与提醒签名；
   // 只改现金/份额不应默默取消“待确认切换”建议。
-  const bandChanged = (stored.activeBand ?? null) !== (portfolio.activeBand ?? null);
-  if (bandChanged || body.confirm === true) {
+  if (bandChanged || confirmed) {
     await savePortfolio(kv, portfolio);
   } else {
     await writePortfolio(kv, portfolio);

@@ -17,7 +17,7 @@ import {
   renderFiveEtfEmail, renderNoticeEmail,
   // 纯决策层常量与函数
   DEFAULT_PORTFOLIO, BAND_NAMES, TARGETS, LEG_ORDER, LEG_INFO,
-  MIN_TOTAL_FOR_REBALANCE, PREM_BUY, PREM_LIMIT, LOT,
+  MIN_TOTAL_FOR_REBALANCE, PREM_BUY, PREM_LIMIT, LOT, PENDING_ALERT_MONTHS, COOLDOWN_MONTHS,
   buildDecision, classifyPE, calcOrders, formatEmail,
   type Band, type FiveEtfPortfolio, type FiveEtfResult, type Order,
   type QuoteSnapshot, type Leg, type RuntimeState, type PEItem,
@@ -207,13 +207,25 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     result.reviewMonth = candidateReview;
     runtime.lastReviewMonth = candidateReview;
 
-    // P0-4：状态回写（对齐 five_leg.py 的 post 契约）。只 patch 引擎维护的三个字段，
-    // 重新读 KV 再写，避免覆盖用户刚在页面改过的份额/现金/档位。
+    // P1-13：lastSwitch 只记录「真的换了档」，不在这里写。
+    // decision.post.lastSwitch 是「假设你照清单成交了」的投影（与 five_leg.py 的 _post 同义），
+    // 自动落盘会把没执行的建议当成交，白占 6 个月冷却、往后半年不再重提。
+    // 写入时机交给确认通道：页面「确认已按建议成交」或用户直接改 activeBand（Pages PUT）。
+    // 未确认 → lastSwitch 保持不变 → cooldown 不成立 → 每月月检继续重提。
     const latestPortfolio = await readPortfolio(kv);
-    latestPortfolio.lastSwitch = decision.post.lastSwitch;
     latestPortfolio.lastRebalance = decision.post.lastRebalance;
     latestPortfolio.spxGapSince = decision.post.spxGapSince;
     await writePortfolio(kv, latestPortfolio);
+
+    // 建议挂起提示：让用户知道这条建议挂了多久、以及不确认不会占用冷却
+    if (runtime.pendingBand && runtime.pendingSince) {
+      const hung = monthDiff(runtime.pendingSince, candidateReview) ?? 0;
+      if (hung > 0) {
+        result.notes.push(
+          `「${BAND_NAMES[runtime.pendingBand]}」切换建议已挂 ${hung} 个月未确认成交；未确认期间不计入 ${COOLDOWN_MONTHS} 个月冷却，月检会继续重提`,
+        );
+      }
+    }
 
     if (decision.changedBand && !decision.blocked && result.mode === 'switch') {
       runtime.pendingBand = result.activeBand;
@@ -229,17 +241,35 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
         formatEmail(result, candidateReview), renderFiveEtfEmail(result, candidateReview, 'review'));
     }
   } else {
-    // 日常：仅展示 + 非月末单腿偏离例外（pendingBand 待确认期间抑制）
-    const display = buildDecision(portfolio, quote, latestPE.p, peDate, currentMonth, true).result;
+    // 日常：仅展示 + 非月末单腿偏离例外（pendingBand 待确认期间抑制，但挂太久要恢复提醒）
+    const displayDecision = buildDecision(portfolio, quote, latestPE.p, peDate, currentMonth, true);
+    const display = displayDecision.result;
     result = display;
 
-    if (portfolio.activeBand && !runtime.pendingBand) {
+    // P1-14：缺口计时在日更也要落盘。否则缺口若在月中出现，起算点要等到下次月检才写，
+    // 最多晚一个月，期间「已停 N 个月」文案与停放档位都按 0 月算。
+    // 只 patch spxGapSince 这一个字段，且重读 KV 再写，避免覆盖用户刚改的份额/现金/档位。
+    if (displayDecision.post.spxGapSince !== portfolio.spxGapSince) {
+      const fresh = await readPortfolio(kv);
+      fresh.spxGapSince = displayDecision.post.spxGapSince;
+      await writePortfolio(kv, fresh);
+      portfolio.spxGapSince = displayDecision.post.spxGapSince;
+    }
+
+    const pendingMonths = runtime.pendingSince ? monthDiff(runtime.pendingSince, currentMonth) : null;
+    const pendingStale = pendingMonths !== null && pendingMonths >= PENDING_ALERT_MONTHS;
+    if (portfolio.activeBand && (!runtime.pendingBand || pendingStale)) {
       const emergency = buildDecision(portfolio, quote, latestPE.p, peDate, currentMonth, true);
       const deviated = Object.keys(emergency.result.targetWeights).filter((leg) =>
         Math.abs((emergency.result.currentWeights[leg as Leg] ?? 0) - (emergency.result.targetWeights[leg as Leg] ?? 0)) >= 0.10,
       );
       if (emergency.result.totalValue >= MIN_TOTAL_FOR_REBALANCE && deviated.length > 0 && emergency.result.mode) {
         result = emergency.result;
+        if (pendingStale) {
+          result.notes.push(
+            `切换建议已挂 ${pendingMonths} 个月未确认（≥ ${PENDING_ALERT_MONTHS} 个月），恢复非月末偏离预警；账户仍按「${BAND_NAMES[portfolio.activeBand]}」执行`,
+          );
+        }
         const signature = deviated.sort().join(',');
         if (signature !== runtime.lastEmergencySignature) {
           await sendOrQueue(env, `emergency:${quote.asOf}:${signature}`, '五腿组合｜非月末单腿偏离预警',
