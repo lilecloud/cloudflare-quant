@@ -14,6 +14,12 @@ export function utcCompactDaysAgo(n: number): string {
   return utcCompactDate(new Date(Date.now() - n * 86400000));
 }
 
+/** 紧凑日期 yyyyMMdd 往前推 n 天，仍返回紧凑格式（用于增量游标回退重叠）。 */
+export function compactDaysBefore(compact: string, n: number): string {
+  const iso = `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`;
+  return utcCompactDate(new Date(new Date(`${iso}T00:00:00Z`).getTime() - n * 86400000));
+}
+
 /** 北京日期 yyyy-MM-dd（原 five-etf.chinaDate）。 */
 export function chinaDateStr(d: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {

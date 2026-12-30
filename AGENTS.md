@@ -93,10 +93,11 @@ worker/
 
 `dividend_spread_percentile_<code>` 需要 10 年股息率历史，由「全收益指数 / 价格指数」的 12 月累计差反推。为免每次 cron 全量拉 12 年数据，用 **KV 持久化 + 增量拉取**：
 
-- KV key：`close:<code>`（价格/全收益收盘价日频）、`ty:10y`（10Y 国债日频）。
-- 首次（key 空）拉约 12 年全量；之后每次 cron 从 KV 最后一条日期**续拉**（重叠去重，无断档）。
+- KV key：`close:<code>`（价格/全收益收盘价日频，存 `MONITOR_KV`）、`ty:10y`（10Y 国债日频，存 `MONITOR_KV`）、`pe:<code>`（**只存 `PE_HISTORY`，单一写者**）。
+- 首次（key 空）拉约 12 年全量；之后从 KV 最后一条日期**续拉**（重叠去重）。PE 增量起点取「末条日期回退 3 天」与「近 7 天」中更早者，因此停更超过 7 天也能自动补齐空洞；收盘序列本来就是游标驱动。
 - 分位在内存中由完整序列计算（shift 252 反推股息率 → 利差 → 分位）。
 - 若数据源长期失效或要重建，删除对应 KV key 即可触发下次全量拉取。
+- **中证接口按 query string 缓存**：同一 `indexCode+startDate+endDate` 若在当日数据发布前被请求过，源站会长时间返回那份截断响应，加随机 query 参数无效（缓存键只认这三个）。cron 15:45 早于中证当日 PE 发布（约 18:00 后），所以 PE 序列常态滞后 1 个交易日、当日傍晚手动重跑也拿不到当日 PE。要消除需把 cron 挪到发布后。详见《架构重构_Phase1-3-4_实施说明.md》§9 F1。
 
 ## 邮件通知
 
@@ -144,6 +145,7 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 - 用户访问入口是 **Pages（pages.dev）**，不是 Worker（workers.dev 被墙）。
 - **规则不可配置**：只认 `core/src/rules.ts` 的 `RULES`；KV 里没有也不应有 `rules` 键（两个 namespace 均已确认无此键，注册表 `core/src/keys.ts` 已移除该条目）；`PUT /api/rules`、页面编辑器、任何 KV 覆盖均已删除，不要重新引入。
 - 前端 `monitor.js` 依赖 `monitor.html` 里的元素 id，改布局别动 id。
+- **`pe:*` 只认 `PE_HISTORY`**：`monitoring.ts` 的 `erp_csi300` / `pe_percentile_*` 必须用 `peKv`（= `env.PE_HISTORY`），不要用 `MONITOR_KV`。`MONITOR_KV.pe:000300` 是历史遗留孤儿键（停在 20261111），已无人读写，别再接回去。
 - 数据源第三方公开接口，有变动/限流风险；短期 HTTP 缓存用 `@quant/core` 的 `fetchCached`。
 
 ## 修改约定（重要）

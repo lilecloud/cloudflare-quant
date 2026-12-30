@@ -4,7 +4,7 @@ Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron �
 
 - **Pages** `https://quant-el2.pages.dev` — 用户访问的页面和 API（国内可访问；整站有口令门，见下）
 - **Worker** `https://quant.lile-0126.workers.dev` — 只跑定时计算和邮件通知（workers.dev 国内被墙，但 cron 服务端照常执行）
-- 两者共用同一套 KV（`PE_HISTORY` / `MONITOR_KV`）
+- 两者共用同一套 KV（`PE_HISTORY` / `MONITOR_KV`）。分工：`pe:<code>` 与 `indexes:snapshot` 只在 `PE_HISTORY`；`close:<code>` / `ty:10y` / `results` / `signal_log` / `five_etf:*` 只在 `MONITOR_KV`。同一逻辑 key 只有一个写者。
 
 ## 为什么拆两个
 
@@ -123,7 +123,8 @@ AGENTS.md
 
 `worker/src/lib/five-etf.ts` 在现有 cron 里运行（信号监控之后），复用了沪深300 PE 缓存（`PE_HISTORY` 的 `pe:000300`）和 Resend 通知：
 
-- 数据：ETF 价格 / 513500 IOPV 取腾讯行情（GBK）；腾讯失败自动降级东财 ulist.np，无 IOPV 时溢价置 null、按不买处理。PE 走中证指数（与信号监控同源），腾讯 PE 仅记录快照对照。
+- 数据：ETF 价格 / 513500 IOPV 取腾讯行情（GBK）；腾讯失败自动降级东财 ulist.np，无 IOPV 时溢价置 null、按不买处理。PE 走中证指数（与信号监控同源，统一存 `PE_HISTORY`），腾讯 PE 仅记录快照对照。
+- **PE 新鲜度**：中证接口按 query string 缓存，cron（北京 15:45）早于当日 PE 发布（约 18:00 后），因此 PE 序列常态滞后 1 个交易日、月检清单相应晚 1 个交易日，当日傍晚手动重跑也拿不到当日 PE。详见《架构重构_Phase1-3-4_实施说明.md》§9 F1。
 - 状态：`MONITOR_KV` 的 `five_etf:*` 前缀（portfolio / state / latest / lastReview / history / quotes:<date> / 邮件 outbox），不经 DuckDB。
 - 档位与缓冲：PE <10 买入档、10–13 中性档、>13 卖出档；有历史档位时 9.90–10.00 / 13.00–13.10 缓冲区维持原档，首月无历史档位按数值判档。
 - 执行约束：月末 PE 数据确认上月结束后才出月检；6 个月反向切换冷却期；季末 5pp 权重带；非月末单腿偏离 ≥10pp 例外（pendingBand 待确认期间抑制）；最小交易额 3,000 元。

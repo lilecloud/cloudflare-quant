@@ -16,9 +16,9 @@ export interface CloseItem {
 
 const CSINDEX_URL = 'https://www.csindex.com.cn/csindex-home/perf/index-perf';
 
-/** 指数日频 PE-TTM 序列。fullHistory=true 拉约 10 年，否则只拉近 7 天做增量。 */
-export async function fetchCSIndexData(code: string, fullHistory: boolean = false): Promise<PEItem[]> {
-  const start = fullHistory ? daysAgoStr(3650) : daysAgoStr(7);
+/** 指数日频 PE-TTM 序列。fullHistory=true 拉约 10 年；否则从 startDate（默认近 7 天）做增量。 */
+export async function fetchCSIndexData(code: string, fullHistory: boolean = false, startDate?: string): Promise<PEItem[]> {
+  const start = fullHistory ? daysAgoStr(3650) : (startDate ?? daysAgoStr(7));
   const url = `${CSINDEX_URL}?indexCode=${code}&startDate=${start}&endDate=${todayStr()}`;
   try {
     const res = await fetchCached(url, 86400);

@@ -40,7 +40,7 @@ pages/functions/api/
   rules.ts / results.ts
 ```
 
-**两条铁律**（已写入 AGENTS.md）：
+**分层边界已写入 AGENTS.md**（「分层铁律」段 + 「修改约定」里的取数规则 + 「邮件通知」里的发送出口描述），要点两条：
 1. 取数只允许经 `core/src/data/read.ts`；新增数据源只在 `data/sources/` 加实现，再在 read.ts 暴露读函数。任何 strategy / API 不得自己 fetch、不得直读 KV。
 2. 发信只允许经 `core/src/notify/send.ts`。业务侧只描述标题与正文。
 
@@ -56,7 +56,7 @@ pages/functions/api/
 | 五腿状态 | 739 行模块内散落 `kv.get('five_etf:...')` 字面量 | `five-etf-store.ts`，key 全取自 `keys.ts` |
 
 要点：
-- **序列 payload 形状不变**（`{ updatedAt, rows }`），线上已有 `close:*` / `ty:10y` / `pe:000300` 可直接复用，无需迁移、不会触发全量重拉。
+- **序列 payload 形状不变（纯 JSON 数组）**：`store.saveSeries` 就是 `JSON.stringify(items)`，与历史实现一致，线上已有 `close:*` / `ty:10y` / `pe:000300` 可直接复用，无需迁移、不会触发全量重拉。
 - **增量拉取仍保留**：线上 `/__run` 第二次执行时 `historyDays` 从 2664 增长到 2697，证明是从 KV 末尾续拉而不是全量重拉。
 - `/api/indexes` 过去每次请求都现场打中证官网（A8 问题），现在按 `indexes:snapshot` 快照命中：同日直接返回 `updated: 'cached'`。
 
@@ -85,6 +85,7 @@ pages/functions/api/
 
 数据层真实网络冒烟（workerd 内，2026-12-30）：
 - PE：2428 条，20170101→20261230，末值 13.24，十年分位 52.35
+  （口径：本地 miniflare 缓存为空 → 走 `fullHistory=true` 的**十年全量 URL**，源站现场返回，含当日 12-30）
 - 国债 10Y：2814 条，末值 1.5589
 - 行情：RED 1.406 / A500 1.071 / SPX 2.581 / GOLD 7.277 / BOND 134.894 / PARK 114.357，IOPV 2.3425 → 溢价 10.18%
 - 股债利差 3.11 / 分位 75.4 / 股息率 4.67 / targetWeight 0.65
@@ -103,6 +104,7 @@ pages/functions/api/
   - `GET /api/indexes` → 16 个指数；二次请求 `updated: 'cached'`（快照生效）
   - Worker `/__run` → 规则1 2.881 BUY、规则2 74.7 BUY（`historyDays 2697`，增量续拉生效）
   - Worker `/__run-five-etf` → status `ready`、activeBand `S`、pe 13.08、quoteDate 2026-12-30、溢价 10.18%、mode `emergency`、orders 3 条
+    （口径：pe 13.08 对应 **peDate 2026-12-29**，是线上 KV `pe:000300` 的末值；与 §5 的 13.24 **不是两个字段**，两者同为中证 `peg`，差异纯粹是**日期**——成因见 §9，属真实数据新鲜度问题，不是文档口径问题）
   - Worker `/__probe` → GBK 解码正常（`v_sh515180="1~ºìÀûETF...`）
 
 ## 7. 明确没做的事（供评审判定范围）
@@ -111,7 +113,10 @@ pages/functions/api/
    - P1-13：未成交的切换建议被写进 `lastSwitch` 会占掉 6 个月冷却。
    - P1-14：`lastSwitch/lastRebalance/spxGapSince` 存在双写；日更时 `spxGapSince` 不落盘，导致备注恒显「已停 0 个月」。
    - 本轮只把 key 常量与校验收敛到 core，**没有改状态语义**（改语义会动对拍基线，需要单独一轮 + 更新 `5-etf/scripts/five_leg.py` 基线）。
-2. **用户真实持仓未录入**：线上 `five_etf:portfolio` 仍是模板值（cash 40000 等），`/__run-five-etf` 出的 orders 是基于模板的，不可执行。
+2. **现金是占位值，据此生成的清单不可直接执行**：实查线上 `five_etf:portfolio` 为
+   `{positions:{RED:8300,A500:4700,SPX:100,GOLD:100,BOND:100,PARK:100}, cash:40000, activeBand:"S"}`。
+   **份额是用户真实持仓**，与券商截图逐只吻合（8300×1.406=11,669.80 / 4700×1.071=5,033.70 / 100×2.581=258.10 / 100×7.277=727.70 / 100×134.894=13,489.40 / 100×114.357=11,435.70，合计 42,614.40）。
+   唯一占位的是 `cash:40000`（用户截图未显示可用资金）。因此 `totalValue 82,614.40` 里有 40,000 是假设值，§6 那 3 条 orders（卖 A500 4700、买红利 12200、买黄金 2700）的**买入金额随现金虚高**，需按券商实际可用资金确认后复核。
 3. `/api/five-etf` PUT 的错误提示从字段级改为一条汇总文案（`validatePortfolio` 返回 null），是否保留字段级提示待定。
 4. 未引入 D1、未引入 DO、未引入构建框架、未合并 Pages/Worker —— 与 `架构评审_统一基座方案.md` 的否决清单一致。
 
@@ -126,3 +131,56 @@ grep -rn "kv.get('five_etf" worker/src core/src   # 应无字面量，全部走 
 grep -rn "fetch(" core/src/strategy               # 应为空（策略层不许 fetch）
 grep -rn "RESEND" core/src worker/src             # 应只出现在 core/src/notify/send.ts（实现）+ worker/src/index.ts（env 类型声明）
 ```
+
+---
+
+## 9. 处理评测 4 条时发现的真问题（超出评测范围，已修 2 项 / 待决策 1 项）
+
+评测判定「均为文档瑕疵，不需要改代码」。逐条核实时发现第 3 条的成因解释不成立，顺着查下去挖出 3 个真实缺陷。以下均为实测，附可复现命令。
+
+### F1【待决策·影响线上】源站按 query string 缓存 + cron 早于数据发布 → PE 序列系统性滞后
+
+**实测复现**（2026-12-30 19:2x，直连中证，绕开本地代理）：
+
+| 请求窗口 | 返回条数 | 末条 |
+|---|---|---|
+| `startDate=20261223&endDate=20261230`（**worker 增量实际用的 URL**） | 4 | 20261228 ← 缺 12-29、12-30 |
+| `startDate=20261223&endDate=20261231` | 6 | 20261230 (13.24) |
+| `startDate=20261222&endDate=20261230` | 7 | 20261230 (13.24) |
+| `startDate=20261224&endDate=20261230` | 5 | 20261230 (13.24) |
+| 同第 1 行再请求一次 | 4 | 20261228（稳定复现） |
+
+更窄的窗口（12-24 起）反而比更宽的窗口（12-23 起）返回**更新**的数据 —— 语义上不可能，所以只能是**那个 exact query string 被源站/其 CDN 在「当日数据尚未发布」时缓存住了**。加 `&_=<随机数>` 无效（源站缓存键只认 indexCode/startDate/endDate），改动 startDate 或 endDate 任一个即拿到新鲜数据。
+
+**成因链**：cron `45 7 * * 1-5` UTC = **北京 15:45**，早于中证当日 PE 发布（今日约 18:00 后才可见）。15:45 那次请求把「截至 12-28」的响应固化在源站缓存里；此后当天所有同 URL 请求（含手动 `/__run`、`/__run-five-etf`）都拿到这份旧响应。本地 `fetchCached(url, 86400)` 又叠一层 24h 缓存。
+
+**证据对齐**：线上 `PE_HISTORY.pe:000300` 末条 = 20261229 (13.08)，而 `MONITOR_KV.close:000922 / close:H00922 / ty:10y` 末条都已到 20261230。差别在于 close 的增量 URL 是**游标驱动**（`fetchCSIndexCloseMapFrom(code, 最后日期)`），URL 与 cron 那次不同故未被污染；PE 用的是**固定 7 天回看**，恰好撞上被污染的键。这解释了 §5 的 13.24 与 §6 的 13.08 —— **同一个 `peg` 字段、同一条序列，只是日期不同**，不是评测说的「不同字段/口径」。
+
+**影响**：PE 序列常态滞后 1 个交易日；月检要等「下月 PE 出现」才触发，因此月检清单晚 1 个交易日；当日傍晚手动重跑无法拿到当日 PE。不影响数值正确性（序列只增不改、合并去重）。
+
+**建议修法（一行，需用户确认）**：把 cron 挪到发布之后，例如 `0 12 * * 1-5` UTC = 北京 20:00。这样 URL 只在发布后请求一次，源站缓存与本地缓存都是正确内容，滞后与手动重跑失效同时消失。代价是邮件从 15:45 变成 20:00 送达 —— 属用户可见的时序变更，故未擅自改动，等确认。
+（备选：把 PE 的 `fetchCached` TTL 从 86400 降到 1800，只能去掉本地那一层，源站缓存仍在，不解决根因。）
+
+### F2【已修】`pe:<code>` 同一逻辑 key 两个写者，且 MONITOR_KV 那份已废弃 7 周
+
+实测两个 namespace 各有一个 `pe:000300`：
+
+- `PE_HISTORY.pe:000300`：2524 条，末条 20261229 —— **活的**（Pages `/api/indexes` 与五腿策略都读它）
+- `MONITOR_KV.pe:000300`：2442 条，末条 **20261111** —— 停更约 7 周
+
+`worker/src/lib/monitoring.ts` 的 `erp_csi300` 与 `pe_percentile_*` 分支原先用 `kv = env.MONITOR_KV` 去 `refreshAndGet`，即指向那份废弃序列。当前 `RULES` 只有两条利差规则（走 close + ty），所以**今天没有暴露**；但 `INDICATOR_DOCS` 仍保留这两个指标，一旦启用就会读到 7 周前的数据，且违反架构方案 C1「一个 key 只有一个写者」。
+
+**修法**：`computeIndicator(kv, peKv, indicator)` 拆出 PE 专用 namespace，`runMonitor` 的 env 增加 `PE_HISTORY` 并把 `peKv` 传下去；`erp_csi300` / `pe_percentile_*` 一律读写 `PE_HISTORY`。至此 `pe:*` 全项目单一存储单一写者。当前两条规则结果不变（已回归验证）。
+遗留：`MONITOR_KV.pe:000300` 成为纯孤儿键，可删（未擅自删除，等确认）。
+
+### F3【已修】增量「无断档」的说法不成立：固定 7 天回看补不了超过 7 天的空洞
+
+`getPEHistory` 原逻辑 `fetchCSIndexData(code, existing.length === 0)` —— 只有 key 为空才全量，否则固定拉近 7 天。若停机/停更超过 7 天，中段会留**永久空洞**（`MONITOR_KV.pe:000300` 停在 11-11 就是活样本）。AGENTS.md 原写「重叠去重，无断档」，只在运行间隔 ≤7 天时成立。
+
+**修法**：增量起点取「最后一条日期回退 3 天」与「近 7 天」中**更早**者。日常仍是 7 天重叠（行为不变），游标落后时自动回拉到游标，空洞自愈。新增 `core/src/time.ts` 的 `compactDaysBefore()`，`fetchCSIndexData` 增加可选 `startDate` 参数。
+
+**验证**（miniflare 真运行时，种子只放 `20261110/20261111` 两条）：刷新后 39 条、20261108→20261230 连续无空洞，末 6 条 `1223/1224/1225/1228/1229/1230` 齐全 → PASS。
+
+### 本节回归结果
+
+`npm run parity` 39 项全 PASS；worker dry-run 1026.32 KiB / gzip 218.90 KiB；Pages Functions 编译通过；workerd `/__run` 两条规则仍 BUY、`/__run-five-etf` 正常、`/__probe` GBK 正常。

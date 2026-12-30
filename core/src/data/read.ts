@@ -2,7 +2,7 @@
 // 数据源可以不同（中证 / 东财 / 腾讯），但对外只暴露本文件的函数；内部差异（增量游标、
 // 腾讯→东财降级、xls 解析）在数据层消化干净。
 import { PE_KEYS } from '../keys';
-import { utcCompactDaysAgo } from '../time';
+import { compactDaysBefore, utcCompactDaysAgo } from '../time';
 import { loadSeries, mergeSeries, readJson, refreshSeries, writeJson } from './store';
 import { fetchCSIndexData, fetchCSIndexCloseMapFrom, fetchIndicator } from './sources/csindex';
 import type { CloseItem, PEItem } from './sources/csindex';
@@ -19,11 +19,17 @@ export function loadPEHistory(kv: KVNamespace, code: string): Promise<PEItem[]> 
   return loadSeries<PEItem>(kv, PE_KEYS.pePrefix + code);
 }
 
-/** PE 序列：首次全量（约 10 年）、之后增量续拉；返回合并后的完整序列。 */
+/** PE 序列：首次全量（约 10 年）、之后增量续拉；返回合并后的完整序列。
+ *  增量起点取「最后一条日期回退 3 天」与「近 7 天」中更早者：
+ *  日常保持重叠去重，停机超过 7 天时也能自动补齐空洞（固定 7 天回看会留永久断档）。
+ */
 export async function getPEHistory(kv: KVNamespace, code: string): Promise<PEItem[]> {
-  return refreshSeries<PEItem>(kv, PE_KEYS.pePrefix + code, (existing) =>
-    fetchCSIndexData(code, existing.length === 0),
-  );
+  return refreshSeries<PEItem>(kv, PE_KEYS.pePrefix + code, (existing) => {
+    if (existing.length === 0) return fetchCSIndexData(code, true);
+    const cursor = compactDaysBefore(existing[existing.length - 1].d, 3);
+    const floor = utcCompactDaysAgo(7);
+    return fetchCSIndexData(code, false, cursor < floor ? cursor : floor);
+  });
 }
 
 /** 兼容别名（历史调用点与对拍桩沿用的名字）。 */

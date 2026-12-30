@@ -34,10 +34,13 @@ interface IndicatorResult {
   detail: Record<string, number | null>;
 }
 
-/** 按 indicator key 计算指标值 + 底层数据 */
-async function computeIndicator(kv: KVNamespace, indicator: string): Promise<IndicatorResult> {
+/** 按 indicator key 计算指标值 + 底层数据。
+ *  kv    = MONITOR_KV：close/ty 序列与 results
+ *  peKv  = PE_HISTORY：pe:<code> 序列的唯一存储（与 Pages /api/indexes、五腿策略同一份，避免同 key 双写者）
+ */
+async function computeIndicator(kv: KVNamespace, peKv: KVNamespace, indicator: string): Promise<IndicatorResult> {
   if (indicator === 'erp_csi300') {
-    const history = await refreshAndGet(kv, '000300');
+    const history = await refreshAndGet(peKv, '000300');
     const { pe } = calcPercentile(history);
     const ty = await fetchTreasury10Y();
     if (!pe || ty == null) throw new Error('沪深300 PE 或国债数据获取失败');
@@ -70,7 +73,7 @@ async function computeIndicator(kv: KVNamespace, indicator: string): Promise<Ind
   }
   if (indicator.startsWith('pe_percentile_')) {
     const code = indicator.slice('pe_percentile_'.length);
-    const history = await refreshAndGet(kv, code);
+    const history = await refreshAndGet(peKv, code);
     const { pe, percentile } = calcPercentile(history);
     return { value: percentile, detail: { pe, percentile, historyDays: history.length } };
   }
@@ -103,8 +106,9 @@ export interface MonitorRun {
 }
 
 /** 读取规则 → 算指标 → 判信号 → 写回 KV（由 cron 的 scheduled 调用） */
-export async function runMonitor(env: { MONITOR_KV: KVNamespace } & NotifyEnv): Promise<MonitorRun> {
+export async function runMonitor(env: { MONITOR_KV: KVNamespace; PE_HISTORY: KVNamespace } & NotifyEnv): Promise<MonitorRun> {
   const kv = env.MONITOR_KV;
+  const peKv = env.PE_HISTORY;
 
   // 规则代码内置（C2）：固定使用 core 的 RULES，不读取 KV `rules`，也不接受在线覆盖。
   const rules: Rule[] = RULES;
@@ -124,7 +128,7 @@ export async function runMonitor(env: { MONITOR_KV: KVNamespace } & NotifyEnv): 
   for (const rule of rules) {
     if (!rule.enabled) continue;
     try {
-      const { value, detail } = await computeIndicator(kv, rule.indicator);
+      const { value, detail } = await computeIndicator(kv, peKv, rule.indicator);
       let signal: Signal = applyRule(rule, value);
       let message = '';
       // 股息率利差硬门槛：股息率必须 > 国债利率（差值 > 0）才允许 BUY（仅对纯利差规则，不含分位规则）
