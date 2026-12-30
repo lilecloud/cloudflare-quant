@@ -3,3 +3,8 @@ node_modules/
 .dev.vars
 *.log
 .DS_Store
+
+# wrangler 本地构建/状态产物（pages functions build、dev 缓存）
+pages/_worker.bundle
+pages/.wrangler/
+worker/.wrangler/

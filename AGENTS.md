@@ -65,7 +65,7 @@ worker/
 - **股息率利差硬门槛**：`dividend_spread_*`（不含 `dividend_spread_percentile_*`）必须「股息率 > 国债利率」（差值 > 0）才允许 BUY。
 - 只在信号变化时写 `signal_log` + 发邮件。
 
-默认规则**代码内置在 `core/src/rules.ts` 的 `RULES`（唯一来源）**；`GET /api/rules` 只读返回规则与指标文案（`INDICATOR_DOCS`），页面无编辑入口，Worker 不读 KV `rules`：
+默认规则**代码内置在 `core/src/rules.ts` 的 `RULES`（唯一来源）**；`GET /api/rules` 只读返回规则与指标文案（`INDICATOR_DOCS`），页面无编辑入口，规则**不落 KV**（无此键）：
 
 | 规则 | indicator | 方向 | BUY | SELL |
 |---|---|---|---|---|
@@ -129,7 +129,7 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs
 ## Watch out
 
 - 用户访问入口是 **Pages（pages.dev）**，不是 Worker（workers.dev 被墙）。
-- **KV `rules` 已废弃**：规则只认 `core/src/rules.ts`，Worker 不再读 KV `rules`，`PUT /api/rules` 与页面编辑器已删除；线上残留 key 不生效，无需维护。
+- **规则不可配置**：只认 `core/src/rules.ts` 的 `RULES`；KV 里没有也不应有 `rules` 键（两个 namespace 均已确认无此键，注册表 `core/src/keys.ts` 已移除该条目）；`PUT /api/rules`、页面编辑器、任何 KV 覆盖均已删除，不要重新引入。
 - 前端 `monitor.js` 依赖 `monitor.html` 里的元素 id，改布局别动 id。
 - 数据源第三方公开接口，有变动/限流风险；短期 HTTP 缓存用 `@quant/core` 的 `fetchCached`。
 

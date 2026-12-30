@@ -26,8 +26,8 @@ export const PE_KEYS = {
 
 /** MONITOR_KV 内的 key。 */
 export const MONITOR_KEYS = {
-  /** @deprecated 规则已改为代码内置（C2），此 key 不再被读取；保留仅为留痕，勿再写入。 */
-  rules: 'rules',
+  // 注：规则已代码内置（C2，core/src/rules.ts），不存在 `rules` key；
+  // 历史线上该 key 已删除，任何代码都不得再读写它。
   results: 'results',
   signalLog: 'signal_log',
 
