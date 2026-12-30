@@ -1,6 +1,13 @@
 // 定时计算 Worker（只跑 cron；用户访问走 Pages 的 pages.dev）
 import { runMonitor } from './lib/monitoring';
 import { runFiveEtf, probeTencent } from './lib/five-etf';
+// 临时试发入口用（验收后连同 sendTestMail / __test-mail 一起删除）
+import { refreshAndGet } from './lib/csindex';
+import { sendFiveEtfEmail } from './lib/notify';
+import {
+  fetchQuotes, readPortfolio, buildDecision, formatEmail, monthOf,
+  renderFiveEtfEmail, renderSignalEmail, signalSubject,
+} from '@quant/core';
 
 interface Env {
   PE_HISTORY: KVNamespace;
@@ -18,6 +25,41 @@ async function pingHealthcheck(env: Env, ok: boolean): Promise<void> {
   } catch (e: any) {
     console.error('[healthcheck] ping failed:', e.message);
   }
+}
+
+// ── 临时：邮件排版试发（走真实 Resend 出口，不写 outbox、不改持仓）。验收后整段删除。──
+const TEST_MAIL_TOKEN = 'preview-7b21e4';
+
+async function sendTestMail(env: Env, kind: string): Promise<Record<string, unknown>> {
+  if (kind === 'signal') {
+    const { items } = await runMonitor(env);
+    const events = items.map((it: any) => ({
+      at: new Date().toISOString(), ruleId: it.ruleId, indicator: it.indicator, name: it.name,
+      value: it.value, from: 'HOLD', to: it.signal, detail: it.detail, reason: it.reason,
+    }));
+    const sent = await sendFiveEtfEmail(
+      '【测试】' + signalSubject(events), '邮件排版测试：信号变化样式。', env, renderSignalEmail(events),
+    );
+    return { sent, events: events.length };
+  }
+  const history = await refreshAndGet(env.PE_HISTORY, '000300');
+  const latest = history[history.length - 1];
+  const peDate = `${latest.d.slice(0, 4)}-${latest.d.slice(4, 6)}-${latest.d.slice(6, 8)}`;
+  const quote = await fetchQuotes();
+  const portfolio = await readPortfolio(env.MONITOR_KV);
+  const month = monthOf(peDate);
+  // orders 样式：合成把短融加到 400 份，总市值撑过 6 万调仓门槛才会出清单（不落盘）
+  if (kind === 'orders') portfolio.positions.PARK = 400;
+  const { result } = buildDecision(portfolio, quote, latest.p, peDate, month, true);
+  const html = renderFiveEtfEmail(result, month, kind === 'orders' ? 'emergency' : 'review');
+  const subject = kind === 'orders'
+    ? '【测试·合成数据】五腿组合｜偏离预警（有清单样式）'
+    : '【测试】五腿组合｜当前真实状态（无清单样式）';
+  const sent = await sendFiveEtfEmail(subject, formatEmail(result, month), env, html);
+  return {
+    sent, orders: result.orders.length, total: result.totalValue,
+    band: result.bandName, pe: latest.p, peDate, quoteDate: quote.asOf,
+  };
 }
 
 export default {
@@ -73,6 +115,17 @@ export default {
           status: 500,
           headers: { 'Content-Type': 'application/json' },
         });
+      }
+    }
+    // 临时：邮件试发（验收后删除）
+    if (url.pathname === '/__test-mail') {
+      if (url.searchParams.get('t') !== TEST_MAIL_TOKEN) return new Response('forbidden', { status: 403 });
+      const kind = url.searchParams.get('kind') ?? 'real';
+      try {
+        const out = await sendTestMail(env, kind);
+        return new Response(JSON.stringify({ ok: true, kind, ...out }), { headers: { 'Content-Type': 'application/json' } });
+      } catch (e: any) {
+        return new Response(JSON.stringify({ ok: false, error: e.message }), { status: 500, headers: { 'Content-Type': 'application/json' } });
       }
     }
     // 数据源探活（GET /__probe）
