@@ -93,3 +93,31 @@ export async function sendAlertEmail(events: AlertEvent[], env: NotifyEnv): Prom
     console.error('[notify] 邮件发送异常:', e.message);
   }
 }
+
+/** 五腿组合邮件（纯文本）。返回是否发送成功，供 outbox 确认后落 sent 标记。 */
+export async function sendFiveEtfEmail(subject: string, text: string, env: NotifyEnv): Promise<boolean> {
+  const apiKey = env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.log('[five-etf] 未配置 RESEND_API_KEY，跳过五腿邮件通知');
+    return false;
+  }
+  const to = env.ALERT_TO || 'lile_0126@126.com';
+  const from = env.ALERT_FROM || 'onboarding@resend.dev';
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to, subject, text }),
+    });
+    if (!res.ok) {
+      console.error('[five-etf] 邮件发送失败', res.status, await res.text());
+      return false;
+    }
+    console.log('[five-etf] 邮件已发送到', to, '|', subject);
+    return true;
+  } catch (e: any) {
+    console.error('[five-etf] 邮件发送异常:', e.message);
+    return false;
+  }
+}
+

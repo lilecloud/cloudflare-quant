@@ -1,0 +1,281 @@
+// 五腿状态机 e2e（miniflare 内存 KV + fetch/PE/邮件桩），对应评审 P0-2 / P0-3 / P1-4 / P2-7 验收项：
+// 1. 首次运行自动初始化档位 + 初始化邮件，持仓未录前 status=needs_setup
+// 2. pendingBand 待确认期间不发非月末偏离预警
+// 3. 用户改档位后 pendingBand 自愈清空
+// 4. 月检 switch：写 lastReview + pendingBand/pendingSince + 月检邮件
+// 5. 同一数据故障连跑 3 次只发 1 封；恢复后发 1 封“已恢复”
+
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import { Miniflare } from 'miniflare';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, '../../..');
+
+globalThis.__sentEmails = [];
+globalThis.__marketDown = false;
+globalThis.__peHistory = [];
+
+// ---------------------------------------------------------------- fetch 桩
+
+function chinaDate(d = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(d);
+  const get = (t) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+function shiftDays(dateStr, days) {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function tencentLine(symbol, price, ts, iopv) {
+  const f = new Array(45).fill('0');
+  f[3] = String(price);
+  f[30] = ts;
+  if (iopv != null) {
+    f[36] = String(iopv);
+    f[40] = 'CNY';
+  }
+  return `v_${symbol}="${f.join('~')}";`;
+}
+
+function indexLine(pe) {
+  const f = new Array(45).fill('0');
+  f[39] = String(pe);
+  return `v_sh000300="${f.join('~')}";`;
+}
+
+const LEGS = ['sh515180', 'sh563360', 'sh513500', 'sh518880', 'sh511260', 'sh511360'];
+const PRICES = { sh515180: 1.3897, sh563360: 1.061, sh513500: 2.6, sh518880: 7.386, sh511260: 134.759, sh511360: 114.335 };
+
+function installFetch(quoteDate, indexPe) {
+  const ts = quoteDate.replace(/-/g, '') + '150003';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (globalThis.__marketDown) {
+      return new Response('gateway error', { status: 502 });
+    }
+    if (u.includes('qt.gtimg.cn/q=sh000300')) {
+      return new Response(indexLine(indexPe), { status: 200 });
+    }
+    if (u.includes('qt.gtimg.cn')) {
+      const body = LEGS.map((s) => tencentLine(s, PRICES[s], ts, s === 'sh513500' ? 2.3425 : null)).join('');
+      return new Response(body, { status: 200 });
+    }
+    if (u.includes('push2.eastmoney.com')) {
+      return new Response(JSON.stringify({ data: { diff: [] } }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+}
+
+// ---------------------------------------------------------------- 断言
+
+let failures = 0;
+function check(name, condition, extra = '') {
+  if (condition) {
+    console.log(`PASS  ${name}`);
+  } else {
+    failures += 1;
+    console.log(`FAIL  ${name}${extra ? '\n      ' + extra : ''}`);
+  }
+}
+
+function sentSubjects() {
+  return globalThis.__sentEmails.map((m) => m.subject);
+}
+
+// ---------------------------------------------------------------- 场景
+
+async function main() {
+  // 打包（csindex / notify 用桩替换）
+  const outDir = mkdtempSync(join(tmpdir(), 'five-etf-state-'));
+  const outFile = join(outDir, 'five-etf.mjs');
+  const dummyWorker = join(outDir, 'worker.mjs');
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(dummyWorker, 'export default { fetch() { return new Response("ok"); } };\n');
+  await esbuild.build({
+    entryPoints: [join(REPO_ROOT, 'worker', 'src', 'lib', 'five-etf.ts')],
+    bundle: true, format: 'esm', platform: 'node', outfile: outFile, write: true,
+    plugins: [{
+      name: 'stub-deps',
+      setup(build) {
+        build.onResolve({ filter: /^\.\/(csindex|notify)$/ }, (args) => ({
+          path: join(HERE, 'stubs', `${args.path.slice(2)}.mjs`),
+        }));
+      },
+    }],
+  });
+  const { runFiveEtf } = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
+
+  const mf = new Miniflare({
+    modules: [{ type: 'ESModule', path: dummyWorker }],
+    modulesRoot: outDir,
+    kvNamespaces: ['MONITOR_KV'],
+  });
+  const kv = await mf.getKVNamespace('MONITOR_KV');
+  const env = { PE_HISTORY: kv, MONITOR_KV: kv };
+
+  const today = chinaDate();
+  const yesterday = shiftDays(today, -1);
+  const currentMonth = yesterday.slice(0, 7);
+  const prevMonth = (() => {
+    const [y, m] = currentMonth.split('-').map(Number);
+    const idx = y * 12 + m - 2;
+    return `${Math.floor(idx / 12)}-${String(idx % 12 + 1).padStart(2, '0')}`;
+  })();
+  const lastReviewSeed = (() => {
+    const [y, m] = prevMonth.split('-').map(Number);
+    const idx = y * 12 + m - 2;
+    return `${Math.floor(idx / 12)}-${String(idx % 12 + 1).padStart(2, '0')}`;
+  })();
+
+  async function wipe() {
+    const keys = ['five_etf:portfolio', 'five_etf:state', 'five_etf:latest', 'five_etf:lastReview', 'five_etf:history'];
+    for (const key of keys) await kv.delete(key);
+    const mails = await kv.list({ prefix: 'five_etf:mail:' });
+    for (const key of mails.keys) await kv.delete(key.name);
+    globalThis.__sentEmails = [];
+    globalThis.__marketDown = false;
+  }
+
+  const realPortfolio = {
+    positions: { RED: 8300, A500: 4700, SPX: 100, GOLD: 100, BOND: 100, PARK: 100 },
+    cash: 40000, activeBand: 'S', lastSwitch: null, lastRebalance: null, spxGapSince: null,
+  };
+
+  installFetch(today, 13.34);
+
+  // ── 1. 自动初始化档位
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await runFiveEtf(env);
+  {
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    check('P2-7 自动初始化 activeBand=N', portfolio.activeBand === 'N', JSON.stringify(portfolio));
+    check('P2-7 初始化邮件已发', sentSubjects().some((s) => s.includes('策略初始化')));
+    check('P2-7 持仓未录前 needs_setup', latest.status === 'needs_setup', JSON.stringify(latest.status));
+  }
+
+  // ── 2. pendingBand 待确认期间抑制偏离预警
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: prevMonth }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('P0-2 pendingBand 期间无偏离预警邮件', !sentSubjects().some((s) => s.includes('非月末单腿偏离')));
+    check('P0-2 pendingBand 未被误清（档位未变）', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
+  }
+
+  // ── 3. 用户确认后自愈
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  const confirmedPortfolio = { ...realPortfolio, activeBand: 'B' };
+  await kv.put('five_etf:portfolio', JSON.stringify(confirmedPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: prevMonth }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('P0-2 用户确认后 pendingBand 自愈清空', state.pendingBand === null, JSON.stringify(state.pendingBand));
+  }
+
+  // ── 4. 月检 switch：lastReview + pendingBand/pendingSince + 邮件 + P0-4 状态回写
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
+    { d: yesterday.replace(/-/g, ''), p: 13.08 },
+  ];
+  const neutralPortfolio = { ...realPortfolio, activeBand: 'N' };
+  await kv.put('five_etf:portfolio', JSON.stringify(neutralPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    check('P1-4 月检清单写入 lastReview', lastReview && lastReview.reviewMonth === prevMonth, lastReview ? lastReview.reviewMonth : 'null');
+    check('P0-2 切换进入 pendingBand(S)', state.pendingBand === 'S' && state.pendingSince === prevMonth, JSON.stringify(state));
+    check('P0-4 月检回写 lastSwitch', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+    check('P0-4 缺口出现自动置 spxGapSince', portfolio.spxGapSince === prevMonth, JSON.stringify(portfolio.spxGapSince));
+    check('P0-4 不覆盖用户档位（activeBand 仍 N）', portfolio.activeBand === 'N', JSON.stringify(portfolio.activeBand));
+    check('月检邮件已发', sentSubjects().some((s) => s.includes(`${prevMonth} 月检`)));
+    check('月检清单有下单', Array.isArray(lastReview?.orders) && lastReview.orders.length > 0);
+  }
+
+  // ── 4b. 确认流程：用户把 activeBand 改成建议档位 → 自愈清空 pendingBand
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  const confirmed = { ...realPortfolio, activeBand: 'S', lastSwitch: prevMonth, spxGapSince: prevMonth };
+  await kv.put('five_etf:portfolio', JSON.stringify(confirmed));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'S', pendingSince: prevMonth }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('确认后 pendingBand 自愈清空', state.pendingBand === null, JSON.stringify(state.pendingBand));
+  }
+
+  // ── 4c. 下月 PE 反向：P0-4 记下的 lastSwitch 让 6 个月冷却真正生效
+  // candidateReview = prevMonth（当月 PE 已出现，prevMonth 可完成审核），
+  // lastSwitch = prevMonth（模拟上月刚切过档）→ cooldown=0 < 6 → 挡住。
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${prevMonth.replace('-', '')}30`, p: 9.5 },
+    { d: yesterday.replace(/-/g, ''), p: 13.08 },
+  ];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S', lastSwitch: prevMonth }));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
+  await runFiveEtf(env);
+  {
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('P0-4 反向切换被冷却挡住：mode=null 无单', latest.mode === null && latest.orders.length === 0, JSON.stringify(latest.mode));
+    check('冷却期原因写进 notes', latest.notes.some((n) => n.includes('冷却期')), JSON.stringify(latest.notes));
+    check('lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+    check('被挡住的切换不设 pendingBand', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+  }
+
+  // ── 5. 数据故障只报一次 + 恢复通知
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth }));
+  globalThis.__marketDown = true;
+  await runFiveEtf(env);
+  await runFiveEtf(env);
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    const outageMails = sentSubjects().filter((s) => s.includes('数据不可用'));
+    check('P0-3 连跑 3 次只发 1 封数据异常', outageMails.length === 1, `${outageMails.length} 封`);
+    check('P0-3 dataIssueOpen=true', state.dataIssueOpen === true);
+  }
+  globalThis.__marketDown = false;
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    const recovered = sentSubjects().filter((s) => s.includes('数据已恢复'));
+    check('P0-3 恢复后发 1 封已恢复', recovered.length === 1, `${recovered.length} 封`);
+    check('P0-3 dataIssueOpen 复位', state.dataIssueOpen === false);
+  }
+
+  await mf.dispose();
+  console.log(`\n${failures === 0 ? '全部通过 ✅' : `${failures} 项失败 ❌`}`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error('状态机测试异常：', error);
+  process.exit(2);
+});

@@ -6,8 +6,8 @@
 
 Cloudflare 量化监控项目，**双项目结构**：
 
-- **`pages/`（Cloudflare Pages）** — 用户访问的页面 + API，`${pages_name}.pages.dev`（国内可访问）。
-- **`worker/`（Cloudflare Worker）** — 只跑 cron 定时 + 邮件通知，`quant.<subdomain>.workers.dev`（workers.dev 国内被墙，但 cron 服务端照跑）。
+- **`pages/`（Cloudflare Pages）** — 用户访问的页面 + API，`https://quant.pages.dev`（国内可访问）。
+- **`worker/`（Cloudflare Worker）** — 只跑 cron 定时 + 邮件通知，`https://quant.lile-0126.workers.dev`（workers.dev 国内被墙，但 cron 服务端照跑）。
 - 两者共用 KV：`PE_HISTORY` / `MONITOR_KV`。
 
 **为什么拆**：`workers.dev` 国内被 GFW DNS 污染打不开，`pages.dev` 正常。所以页面/API 放 Pages，定时任务放 Worker。
@@ -29,13 +29,13 @@ node --check pages/public/monitor.js
 
 ```
 pages/
-  functions/api/    /api/* 路由（analyze / indexes / rules / results / monitor-shared）
-  functions/_lib/   页面/API 的数据逻辑（csindex / eastmoney / emfin / analysis / cache / types / rules / indexes）
-  public/           index.html / app.js / monitor.html / monitor.js
+  functions/api/    /api/* 路由（indexes / rules / results / five-etf）
+  functions/_lib/   页面/API 的数据逻辑（csindex / cache / rules / indexes）
+  public/           index.html / five-etf.html / five-etf.js / monitor.html / monitor.js
   wrangler.toml     Pages 配置（KV 绑定）
 worker/
   src/index.ts      scheduled 入口
-  src/lib/          monitoring / treasury / rules / notify / csindex / cache / types
+  src/lib/          monitoring / five-etf / treasury / rules / notify / csindex / cache / spread
   wrangler.toml     Worker 配置（cron + KV + vars）
 ```
 
@@ -80,14 +80,39 @@ worker/
 
 ## 邮件通知
 
-- `worker/src/lib/notify.ts`，信号变化时经 **Resend** HTTP API 发送，正文含底层数据与命中原因。
+- `worker/src/lib/notify.ts`，信号变化时经 **Resend** HTTP API 发送，正文含底层数据与命中原因；五腿组合邮件经 `sendFiveEtfEmail`（纯文本）。
 - secret：`RESEND_API_KEY`（`cd worker && npx wrangler secret put RESEND_API_KEY`）；vars：`ALERT_TO` / `ALERT_FROM`。
 - **手动重跑监控**：`GET https://quant.lile-0126.workers.dev/__run`（worker 的 fetch 入口，返回各规则 value/signal/detail；国内需走代理访问 workers.dev）。等价于一次 cron，会写 `results` KV。
+- **手动重跑五腿策略**：`GET https://quant.lile-0126.workers.dev/__run-five-etf`。
 - Resend 免费无域名时只能发到注册邮箱。
+
+## 五腿组合（worker/src/lib/five-etf.ts）
+
+- 与信号监控共用 cron（scheduled 里先跑 `runMonitor` 再跑 `runFiveEtf`）。
+- PE 复用 `PE_HISTORY` 的 `pe:000300`；ETF 价格 / IOPV 取腾讯行情（GBK 解码，字段解析同 `5-etf/`），腾讯失败自动降级东财 ulist.np（无 IOPV → 溢价置 null → 按 >4% 不买标普）。
+- 状态全部在 `MONITOR_KV` 的 `five_etf:*` 前缀：`portfolio`（持仓配置）/ `state`（月检进度、pendingBand、冷却、溢价与偏离签名、dataIssueOpen）/ `latest`（日更展示）/ `lastReview`（最近一次月检清单，不被次日覆盖）/ `history`（近 50 次月检）/ `quotes:<date>`（行情快照，TTL 400 天，含腾讯 PE 参考值）/ `mail:pending:*`、`mail:sent:*`（outbox）。
+- Pages `/api/five-etf` 只读写 `five_etf:portfolio / latest / lastReview / history / state`，不参与计算；KEY 常量与 worker 侧必须保持一致。PUT 保存后清空 `pendingBand / pendingSince / lastEmergencySignature / lastPremiumClass`。
+- 阈值与手册一致：10 / 13 档位线、9.90–10.00 / 13.00–13.10 缓冲（仅当有历史档位）、6 个月冷却、季末 5pp、非月末单腿 10pp 例外、最小交易额 3000、溢价 2% / 4% 三档、缺口 0–3 月短融 / 3–6 月国债 / 满 6 月继续短融。
+- 月检在下月 PE 出现后按上月最后 PE 计算；数据缺失/过旧只发一次数据异常提醒（dataIssueOpen 标记），恢复后发恢复通知；不发买卖结论。
+- 切换建议进入 `pendingBand` 待确认：期间抑制非月末偏离预警；用户在页面把 activeBand 改成与建议一致即自动确认。
+- 首次运行（无 activeBand）自动按 PE 数值初始化档位并发初始化邮件；持仓未录入前 status=needs_setup、无清单。
+- 持仓配置在 `/five-etf` 页面录入；策略只出建议清单，不自动下单。
+- 手动入口：`/__run-five-etf`（重跑策略）、`/__probe`（腾讯接口探活）。心跳：scheduled 结束后 ping `HEALTHCHECK_URL`（secret，失败带 `/fail`）。
+
+## 对拍测试（改引擎前必跑）
+
+```bash
+npm run parity   # worker/test/parity/run.mjs + state.mjs
+```
+
+- `run.mjs`：esbuild 打包 JS 引擎 + 父仓库 `5-etf/scripts/five_leg.py`（真相基线，勿改），对 11 个场景断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/回短融/清空/重计）。
+- `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、pendingBand 抑制与自愈、月检 lastReview 与状态回写、反向切换冷却阻挡、数据故障只报一次与恢复通知。
+- 依赖父仓库 `.venv/bin/python`（含 `duckdb` 外的纯标准库 five_leg）；换机器用 `FIVE_ETF_PYTHON=/path/to/python npm run parity` 覆盖。
+- 全部 PASS 才能改别处；**部署 Worker 前必跑**（`npx wrangler deploy --dry-run && npm run parity`）。
 
 ## 已知限制
 
-- **个股分析 `/api/analyze` 云端可能 502**：依赖东财 `push2`，按 IP 拦 Cloudflare 边缘，加 UA/重试无效。用本地 `stock_analyzer.py`。
+- 个股分析功能已移除（东财 `push2` 按 IP 拦 Cloudflare 边缘）。本地个股分析用 `legacy/stock_analyzer.py`。
 - **`workers.dev` 国内被 DNS 污染**：Worker 的 URL 打不开，但 cron 服务端照常执行，别把用户入口指到 Worker。
 
 ## Watch out
@@ -105,5 +130,7 @@ worker/
   - **定时计算**的 → `worker/`（src）
 - 共享逻辑（csindex / rules / treasury 等）在 `pages/functions/_lib/` 与 `worker/src/lib/` **各有一份**，改一处记得同步另一处（或评估是否只影响一侧）。
 - 改默认规则要同步：`worker/src/lib/rules.ts` 和 `pages/functions/_lib/rules.ts` 的 `DEFAULT_RULES`、`pages/public/monitor.js` 的 `RULE_DOCS`、线上 KV `rules`。
+- 五腿策略的 KV key 常量（`five_etf:*`）在 `worker/src/lib/five-etf.ts` 与 `pages/functions/api/five-etf.ts` 各有一份，改 key 必须两边同步。
+- 部署前一定一定一定要commit push代码，保证线上和github 仓库的代码一致
 - 部署：Pages `npx wrangler pages deploy pages/public --project-name quant`；Worker `cd worker && npx wrangler deploy`。
-```
+

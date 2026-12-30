@@ -2,8 +2,8 @@
 
 Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron 定时+邮件）** 双项目结构：
 
-- **Pages** `${pages_name}.pages.dev` — 用户访问的页面和 API（国内可访问）
-- **Worker** `quant.<subdomain>.workers.dev` — 只跑定时计算和邮件通知（workers.dev 国内被墙，但 cron 服务端照常执行）
+- **Pages** `https://quant.pages.dev` — 用户访问的页面和 API（国内可访问）
+- **Worker** `https://quant.lile-0126.workers.dev` — 只跑定时计算和邮件通知（workers.dev 国内被墙，但 cron 服务端照常执行）
 - 两者共用同一套 KV（`PE_HISTORY` / `MONITOR_KV`）
 
 ## 为什么拆两个
@@ -16,14 +16,14 @@ Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron �
 
 ```
 pages/                     # Cloudflare Pages 项目
-  functions/api/           # /api/* 路由（analyze / indexes / rules / results）
-  functions/_lib/          # 页面/API 用到的数据逻辑（csindex、eastmoney 等）
-  public/                  # 静态页面（index.html / monitor.html / app.js / monitor.js）
+  functions/api/           # /api/* 路由（indexes / rules / results / five-etf）
+  functions/_lib/          # 页面/API 用到的数据逻辑（csindex、rules 等）
+  public/                  # 静态页面（index.html / five-etf.html / monitor.html）
   wrangler.toml
 
-worker/                    # Cloudflare Worker 项目（只跑 cron）
+worker/                    # Cloudflare Worker 项目（cron）
   src/index.ts             # scheduled 定时入口
-  src/lib/                 # 定时计算所需逻辑（monitoring / treasury / notify 等）
+  src/lib/                 # 定时计算所需逻辑（monitoring / five-etf / treasury / notify 等）
   wrangler.toml
 
 package.json               # 两个项目共用依赖（wrangler + xlsx）
@@ -36,22 +36,27 @@ AGENTS.md
 
 | 功能 | 地址 |
 |---|---|
-| 个股多维度分析 | Pages `/`（个股分析 tab）⚠️ 云端受限，见「已知限制」 |
-| 指数估值 | Pages `/`（指数估值 tab） |
-| 信号规则管理 / 运行状态 | Pages `/monitor` |
+| 指数估值 | `https://quant.pages.dev/` |
+| 信号规则管理 / 运行状态 | `https://quant.pages.dev/monitor` |
+| 五腿组合监控 | `https://quant.pages.dev/five-etf` |
 | 定时计算（cron） | Worker `scheduled`，`45 7 * * 1-5`（UTC）= 北京 15:45 |
 | 信号变化邮件通知 | Worker cron 内，经 Resend 发送 |
+
+> 个股多维度分析功能已移除（依赖东财 push2，云端稳定不可用；本地脚本见 `legacy/stock_analyzer.py`）。
 
 ## API（Pages）
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/analyze?code=600000` | 个股分析（⚠️ 可能 502） |
 | `GET /api/indexes` | 16 个指数估值 |
 | `GET /api/rules` | 规则数组（空则返回默认 2 条） |
 | `PUT /api/rules` | 覆盖保存规则 |
 | `GET /api/results` | 最新结果（含 `detail` 底层数据、`reason` 命中原因）+ 信号历史 |
+| `GET /api/five-etf` | 五腿组合最新状态 + 最近月检清单 + 持仓配置 + 历史月检（只读展示） |
+| `PUT /api/five-etf` | 保存五腿持仓与档位配置（供 `/five-etf` 页面使用） |
 | `GET https://quant.lile-0126.workers.dev/__run` | 手动触发一次监控计算（worker 入口，国内需代理） |
+| `GET https://quant.lile-0126.workers.dev/__run-five-etf` | 手动触发一次五腿策略计算（worker 入口） |
+| `GET https://quant.lile-0126.workers.dev/__probe` | 腾讯行情接口探活（状态码 + 前 200 字节 + GBK 解码结果） |
 
 ## 指标 / 规则 / 信号
 
@@ -94,6 +99,19 @@ AGENTS.md
 - vars：`ALERT_TO`（默认 `lile_0126@126.com`）/ `ALERT_FROM`（`worker/wrangler.toml`）。
 - Resend 免费无域名时只能发到注册邮箱。
 
+## 五腿组合策略
+
+`worker/src/lib/five-etf.ts` 在现有 cron 里运行（信号监控之后），复用了沪深300 PE 缓存（`PE_HISTORY` 的 `pe:000300`）和 Resend 通知：
+
+- 数据：ETF 价格 / 513500 IOPV 取腾讯行情（GBK）；腾讯失败自动降级东财 ulist.np，无 IOPV 时溢价置 null、按不买处理。PE 走中证指数（与信号监控同源），腾讯 PE 仅记录快照对照。
+- 状态：`MONITOR_KV` 的 `five_etf:*` 前缀（portfolio / state / latest / lastReview / history / quotes:<date> / 邮件 outbox），不经 DuckDB。
+- 档位与缓冲：PE <10 买入档、10–13 中性档、>13 卖出档；有历史档位时 9.90–10.00 / 13.00–13.10 缓冲区维持原档，首月无历史档位按数值判档。
+- 执行约束：月末 PE 数据确认上月结束后才出月检；6 个月反向切换冷却期；季末 5pp 权重带；非月末单腿偏离 ≥10pp 例外（pendingBand 待确认期间抑制）；最小交易额 3,000 元。
+- 标普溢价：≤2% 可买、2–4% 限额 1/3、>4% 不买；缺口按等待时长停放短融（0–3 月）/ 国债（3–6 月）/ 继续短融（满 6 月）。建仓期间周五检查、档位变化才发信。
+- 邮件有 KV outbox 去重与重试；数据不可用时只发一次数据异常提醒，恢复后发恢复通知；不发买卖结论。
+- 持仓录入：`/five-etf` 页面保存到 `five_etf:portfolio`；`lastSwitch` / `lastRebalance` / `spxGapSince` 由引擎在月检时自动回写（对齐 five_leg.py 的 post 契约），`activeBand` 保持人工确认（页面有「确认已按建议成交」一键按钮，同时写入档位与切换月份）。**只做提示，不会自动下单。**
+- 对拍测试：`npm run parity`，与 `5-etf/scripts/five_leg.py` 对拍 11 个场景 + 5 个月连续性链 + 状态机 e2e（含 post 状态回写断言，改引擎前必跑；`FIVE_ETF_PYTHON` 可覆盖 Python 路径）。
+
 ## 部署
 
 ```bash
@@ -112,7 +130,7 @@ npx wrangler deploy
 
 ## 已知限制
 
-- **个股分析 `/api/analyze` 在云端可能 502**：依赖东财 `push2`，该接口按 IP 拦 Cloudflare 边缘，加 UA/重试无效。个股分析请用本地 Python `stock_analyzer.py`。
-- 指数估值、信号监控不受影响（走中证指数 + 东财数据中心）。
+- 个股多维度分析已从云端移除；本地脚本见 `legacy/stock_analyzer.py`。
+- 指数估值、信号监控、五腿组合均不受东财 push2 影响。
 - `workers.dev` 国内被 DNS 污染，Worker 的 URL 打不开——但 cron 服务端照常执行，不影响功能。
 ```
