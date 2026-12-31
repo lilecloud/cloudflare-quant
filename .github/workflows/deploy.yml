@@ -19,11 +19,14 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # v4 这些 action 的 runtime 是 Node 20，GitHub 已弃用并强制升到 Node 24；
+      # 直接上 v5，避免每次 run 都刷 deprecation 警告。
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          # 与本地一致（本地 node v22）：wrangler / miniflare / esbuild 的实测口径
+          node-version: '22'
           cache: npm
 
       - name: 安装依赖

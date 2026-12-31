@@ -41,6 +41,7 @@ scripts/deploy-all.sh v3.9         # 应急手动部署：测试 → Worker → 
 
 - **本地门禁**：`.githooks/pre-push` 检测到 `refs/tags/v*` 就跑 `npm run parity`；**失败则阻止推送**（`exit 1`）。每台机器启用一次：`git config core.hooksPath .githooks`；没设过的机器没有本地门禁，但 CI 仍会拦。
 - **CI 部署**：`.github/workflows/deploy.yml` 由 `push: tags: v*`（以及手动 `workflow_dispatch`）触发：`npm ci` → `npm run parity` → `wrangler deploy`（worker/）→ `wrangler pages deploy public --project-name quant`（pages/）。
+- **CI 运行时**：`actions/checkout@v5` + `actions/setup-node@v5` + `node-version: '22'`（与本地 `node -v` 一致）。不要把 actions 降回 `@v4`：它们的 runtime 是 Node 20，GitHub 已弃用并强制跑在 Node 24，每次 run 都会报 deprecation 警告。
 - **CI 需要的 repo secret**：`CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限）。**secret 名就叫 `CF_TOKEN`，不是 `CLOUDFLARE_API_TOKEN`**。account id 默认在 workflow 里回退到本账户值，可用同名 secret `CLOUDFLARE_ACCOUNT_ID` 覆盖（一般不必）。缺 `CF_TOKEN` 时部署步骤失败，测试步骤仍会跑。
 - **Pages 步骤的 `--branch main` 不能删**：Actions 里是 detached HEAD，wrangler 会把分支认成 `HEAD` 而部署成 Preview（只更新预览域名，生产域名 `quant-el2.pages.dev` 不动）。v3.9 首次跑 CI 就踩了这个，v3.11 加 `--branch main` 后落成 Production。
 - **口令门双守卫（`deploy.yml` 里两步，别删）**：
