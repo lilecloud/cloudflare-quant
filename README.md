@@ -6,11 +6,16 @@ Cloudflare 量化监控项目，采用 **Pages（页面+API）+ Worker（Cron �
 - **Worker** `https://quant.lile-0126.workers.dev` — 只跑定时计算和邮件通知（workers.dev 国内被墙，但 cron 服务端照常执行）
 - 两者共用同一套 KV（`PE_HISTORY` / `MONITOR_KV`）。分工：`pe:<code>` 与 `indexes:snapshot` 只在 `PE_HISTORY`；`close:<code>` / `ty:10y` / `results` / `signal_log` / `five_etf:*` 只在 `MONITOR_KV`。同一逻辑 key 只有一个写者。
 
+# IMPORTANT
+我这是github 公开项目，你不要给我添加任何个人信息，个人的数据
+
 ## 为什么拆两个
 
 `workers.dev` 在国内被 GFW DNS 污染（打不开），而 `pages.dev` 正常。所以：
 - 用户访问的页面/API 放 Pages（pages.dev）；
 - 定时任务放 Worker（不依赖用户访问，cron 由 Cloudflare 服务端触发）。
+
+
 
 ## 目录结构
 
