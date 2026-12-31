@@ -148,7 +148,7 @@ AGENTS.md
 git config core.hooksPath .githooks
 ```
 
-CI 需要 repo secret `CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限；**secret 名就是 `CF_TOKEN`**）。account id 已在 workflow 里回退为本账户值，一般不用单独配。workflow 见 `.github/workflows/deploy.yml`，任何来源的 tag 推送都会触发（网页打 tag 也算）。
+CI 需要 repo secret `CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限；**secret 名就是 `CF_TOKEN`**）。account id 已在 workflow 里回退为本账户值，一般不用单独配。部署 workflow 见 `.github/workflows/deploy.yml`（含口令门双守卫：部署前要求 `SITE_KEY` 存在，部署后要求无口令访问必须是 401）；另有 `.github/workflows/heartbeat.yml` 在工作日北京 22:00 检查 `results.updatedAt` 是否已更新，用来发现「cron 根本没跑」（需 repo secret `SITE_KEY`，可选 `RESEND_API_KEY` / `ALERT_TO` 以便失败时发信）。，任何来源的 tag 推送都会触发（网页打 tag 也算）。
 
 手动部署：
 

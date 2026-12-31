@@ -1,0 +1,69 @@
+name: heartbeat
+
+# 补上 Worker 告警的盲区：「cron 根本没跑」。
+# Worker 的 cron:alert 只能发现「跑了但出错」；触发丢失、Worker 被删、cron 被改时它没有任何消息。
+# 这里在 Worker cron（北京 20:00）之后两小时，读线上 results.updatedAt，
+# 只要不是今天的日期就判失败——失败会发邮件（配了 RESEND_API_KEY 时）并在 Actions 留红叉。
+#
+# 用 GitHub 而不是 healthchecks.io：不需要再注册一个账号、不用维护额外的 ping URL，
+# 而且查的是「结果有没有更新」而不是「有没有 ping」，能多抓到一类故障（跑了但没写成功）。
+
+on:
+  schedule:
+    - cron: '0 14 * * 1-5' # UTC 14:00 = 北京 22:00 工作日
+  workflow_dispatch: {} # 手动验证心跳本身是否能用
+
+concurrency:
+  group: heartbeat
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 今天的 results 是否已更新
+        env:
+          SITE_KEY: ${{ secrets.SITE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+        run: |
+          set -uo pipefail
+
+          if [ -z "${SITE_KEY:-}" ]; then
+            echo "::error::缺少 repo secret SITE_KEY（站点口令），心跳读不到线上结果"
+            exit 1
+          fi
+
+          today=$(TZ=Asia/Shanghai date +%F)
+          body=$(curl -sS -m 30 -H "x-quant-key: ${SITE_KEY}" https://quant-el2.pages.dev/api/results || echo '')
+          ts=$(printf '%s' "$body" | jq -r '.results.updatedAt // empty' 2>/dev/null || true)
+
+          if [ -z "$ts" ]; then
+            reason="读不到 results.updatedAt（响应：$(printf '%s' "$body" | head -c 200)）"
+          else
+            day=$(TZ=Asia/Shanghai date -d "$ts" +%F 2>/dev/null || echo "parse-error")
+            echo "results.updatedAt = ${ts} → 北京日期 ${day}；今天是 ${today}"
+            if [ "$day" = "$today" ]; then
+              echo "今天已更新，心跳正常。"
+              exit 0
+            fi
+            reason="results.updatedAt 停在 ${ts}（北京 ${day}），今天 ${today} 没有更新"
+          fi
+
+          echo "::error::cron 疑似没跑：${reason}"
+          if [ -n "${RESEND_API_KEY:-}" ] && [ -n "${ALERT_TO:-}" ]; then
+            payload=$(jq -n --arg to "$ALERT_TO" --arg r "$reason"               '{from:"onboarding@resend.dev", to:[$to],
+                subject:"⚠️ 量化监控心跳异常：cron 疑似没跑",
+                text:("检查时间：" + (now|todate) + "\n原因：" + $r +
+                      "\n\n这在 Worker 那套告警覆盖不到的范围里（它只管「跑了但出错」）。" +
+                      "\n先看 https://github.com/lilecloud/cloudflare-quant/actions 里 deploy workflow 与 Worker cron 配置，" +
+                      "再看 Cloudflare Dashboard 的 Cron Triggers 是否还在。")}')
+            curl -sS -m 30 -X POST https://api.resend.com/emails               -H "Authorization: Bearer ${RESEND_API_KEY}"               -H 'Content-Type: application/json'               -d "$payload" >/dev/null || echo "::warning::Resend 发信也失败了，只能靠 Actions 红叉"
+            echo "已尝试发邮件到 ${ALERT_TO}"
+          else
+            echo "::warning::没有 RESEND_API_KEY / ALERT_TO，只留 Actions 红叉，不发邮件"
+          fi
+          exit 1

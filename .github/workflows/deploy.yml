@@ -45,6 +45,23 @@ jobs:
 
       # 必须在 pages/ 目录执行：wrangler 才会编译上传 functions/（API 与口令门），
       # 在仓库根指定 pages/public 只会传静态文件。
+      # 部署前拦住「SITE_KEY 丢了」：middleware 取不到口令时是 fail-open，
+      # 部署上去等于把整站（含 /api/*）公开。
+      - name: 口令门守卫（部署前）
+        working-directory: pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'cc00a61e24feab45d2e268be8bfc9fc1' }}
+        run: |
+          set -euo pipefail
+          npx wrangler pages secret list --project-name quant | tee /tmp/secrets.txt
+          if ! grep -q 'SITE_KEY' /tmp/secrets.txt; then
+            echo "::error::Pages secret SITE_KEY 不存在：部署后站点会 fail-open（谁都能访问）。已阻止部署。"
+            echo "修复：printf '%s' '<口令>' | npx wrangler pages secret put SITE_KEY --project-name quant"
+            exit 1
+          fi
+          echo "SITE_KEY 存在，允许部署。"
+
       - name: 部署 Pages（页面 + API + 口令门）
         working-directory: pages
         env:
@@ -54,3 +71,17 @@ jobs:
         # 于是部署成 Preview（只更新预览域名，生产域名 quant-el2.pages.dev 不动）。
         # 显式指定项目生产分支 main，才会落成 Production 部署。
         run: npx wrangler pages deploy public --project-name quant --branch main --commit-dirty=true
+
+      # 部署后验事实：不带口令必须被挡。挡住 middleware 被改坏、secret 未生效等情况。
+      - name: 口令门守卫（部署后）
+        run: |
+          set -uo pipefail
+          code=""
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 15 https://quant-el2.pages.dev/ || echo 000)
+            echo "第 ${i} 次：无口令访问首页 = ${code}"
+            if [ "${code}" = "401" ]; then echo "口令门生效。"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::无口令访问返回 ${code}，应为 401。口令门失效，检查 _middleware.ts 与 SITE_KEY。"
+          exit 1

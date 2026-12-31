@@ -43,6 +43,10 @@ scripts/deploy-all.sh v3.9         # 应急手动部署：测试 → Worker → 
 - **CI 部署**：`.github/workflows/deploy.yml` 由 `push: tags: v*`（以及手动 `workflow_dispatch`）触发：`npm ci` → `npm run parity` → `wrangler deploy`（worker/）→ `wrangler pages deploy public --project-name quant`（pages/）。
 - **CI 需要的 repo secret**：`CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限）。**secret 名就叫 `CF_TOKEN`，不是 `CLOUDFLARE_API_TOKEN`**。account id 默认在 workflow 里回退到本账户值，可用同名 secret `CLOUDFLARE_ACCOUNT_ID` 覆盖（一般不必）。缺 `CF_TOKEN` 时部署步骤失败，测试步骤仍会跑。
 - **Pages 步骤的 `--branch main` 不能删**：Actions 里是 detached HEAD，wrangler 会把分支认成 `HEAD` 而部署成 Preview（只更新预览域名，生产域名 `quant-el2.pages.dev` 不动）。v3.9 首次跑 CI 就踩了这个，v3.11 加 `--branch main` 后落成 Production。
+- **口令门双守卫（`deploy.yml` 里两步，别删）**：
+  - 部署前 `口令门守卫（部署前）`：`wrangler pages secret list` 里必须有 `SITE_KEY`，没有就 `exit 1` 阻止部署。因为 middleware 取不到口令是 **fail-open**，把没有 secret 的版本推上去等于全站（含 `/api/*`）公开。
+  - 部署后 `口令门守卫（部署后）`：不带口令 curl 生产域名，必须 `401`，最多重试 12 次 × 10 秒，否则整次 run 判失败。挡的是「secret 丢了」「middleware 被改坏」「部署没生效」。
+  - 本地复现：`bash /tmp/g_post.sh`（从 workflow 里提取该 step 的 run 段即可）。
 - CI 的优点：**任何来源的 tag 推送都会部署**（网页上打 tag、换机器、`git push --tags` 都算），不再依赖某台机器设过 hooksPath。本地 hook 只是给人看的快反馈，CI 才是权威门禁。
 - 应急手动部署（CI 不可用时）：`scripts/deploy-all.sh <tag>`，同样先跑测试再部署；脚本内部 `unset` 所有 proxy 变量——`wrangler` 走代理必 `fetch failed`，而 `git push` 需要代理，两者在同一过程里冲突，只能由脚本显式处理。
 - 临时跳过本地门禁：`SKIP_TESTS=1 git push origin v3.9`（不推荐，CI 仍会跑测试）。
@@ -137,7 +141,12 @@ worker/
   - 恢复正常时若 `open` 为 true，发一封「监控已恢复」并清空状态；恢复通知发送失败则保留 `open`，下次再试。
 - 告警**直发不走 outbox**：坏消息要马上到，不能排在五腿邮件后面等下次 flush。出口仍是 `worker/src/lib/notify.ts` 的 `sendOpsEmail`（内部 `sendEmail`），保持「notify 是唯一发送出口」。
 - 时间戳一律北京时间（`beijingStamp()` 用 `Asia/Shanghai`），与本项目 cron 时区的口径一致。
-- **边界**：这套告警只覆盖「跑了但出错」。「根本没跑」（触发丢失、Worker 被删）不会有任何消息，只能靠外部心跳 `HEALTHCHECK_URL`（healthchecks.io 之类，失败 ping `<url>/fail`）。别把两者混为一谈。
+- **边界**：这套告警只覆盖「跑了但出错」。「根本没跑」（触发丢失、Worker 被删、cron 被改）它不会有任何消息。
+- **补这个盲区的是 `.github/workflows/heartbeat.yml`**（不是 healthchecks.io）：工作日北京 22:00（UTC `0 14 * * 1-5`，比 Worker cron 晚 2 小时）读线上 `GET /api/results` 的 `results.updatedAt`，转成北京日期后**必须等于今天**，否则整次 run 判失败并（配了 `RESEND_API_KEY` + `ALERT_TO` 时）用 Resend 直发一封「cron 疑似没跑」，再用 `exit 1` 留红叉。
+  - 查的是「结果有没有更新」而不是「有没有 ping」，所以还能抓到「跑了但没写成功」这类。
+  - repo secrets：`SITE_KEY`（必需，读 `/api/results` 用）、`RESEND_API_KEY` / `ALERT_TO`（可选，不配就只剩 Actions 红叉）。
+  - 周末不跑（cron 只 `1-5`）；手动验证在 Actions 里点 `heartbeat` → `Run workflow`。
+  - `worker` 侧的 `HEALTHCHECK_URL` ping 仍保留在代码里，但**不是必需**：它只能证明「scheduled 被调用过」，不能证明结果落地，主用上面这条心跳。
 
 ## 五腿组合（core/src/strategy/five-etf.ts 纯决策 + worker/src/lib/five-etf.ts I/O）
 
