@@ -33,6 +33,9 @@ export const MONITOR_KEYS = {
   results: 'results',
   signalLog: 'signal_log',
 
+  /** cron 运行异常告警状态（单一写者：Worker 的 scheduled）：{ open, since, lastNotifiedOn }。 */
+  cronAlert: 'cron:alert',
+
   fiveEtfPrefix: 'five_etf:',
   fiveEtf: {
     portfolio: 'five_etf:portfolio',

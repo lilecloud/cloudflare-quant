@@ -32,7 +32,17 @@ cd worker && npx wrangler deploy   # 部署 Worker（cron）
 npx wrangler deploy --dry-run      # 在 worker/ 下：只打包不部署
 npx wrangler dev --test-scheduled  # 在 worker/ 下：本地跑 cron
 node --check pages/public/monitor.js
+scripts/deploy-all.sh v3.6         # 一次做完：对拍 → Worker → Pages（自动 unset *_proxy）
 ```
+
+## 发版与自动部署
+
+- 推 `v*` 标签 → `.githooks/pre-push` 触发 `scripts/deploy-all.sh`（对拍 → Worker → Pages）。
+- **每台机器启用一次**：`git config core.hooksPath .githooks`。没设过这台机器时 hook 不生效，推送 tag 不会部署。
+- 临时跳过：`SKIP_DEPLOY=1 git push origin v3.6`；跳过对拍（不建议）：`SKIP_PARITY=1`。
+- Git 没有 post-push hook，部署发生在 push 完成之前；部署用本地工作区、与远端无关，push 失败时重推即可（部署幂等）。
+- **部署结果不阻塞 push**（hook `exit 0`）：代码已过对拍，tag 该上去，部署可单独重跑 `scripts/deploy-all.sh <tag>`。
+- `scripts/deploy-all.sh` 内部 `unset` 所有 proxy 变量——`wrangler` 走代理必 `fetch failed`，而 `git push` 需要代理，两者在同一过程里冲突，只能由脚本显式处理。
 
 ## 目录结构
 
@@ -115,6 +125,17 @@ worker/
 - **手动重跑五腿策略**：`GET https://quant.lile-0126.workers.dev/__run-five-etf`。
 - Resend 免费无域名时只能发到注册邮箱。
 
+## 运行异常告警（cron 出错要能知道）
+
+- `worker/src/index.ts` 的 `runScheduled` 把两段任务（`runMonitor` / `runFiveEtf`）各自包 try/catch，失败项收集后统一决定通知；`scheduled` 外面还有一层兜底 catch（Env 绑定缺失这类连分段 try 都兜不住的异常）。
+- 状态存 `MONITOR_KEYS.cronAlert`（`cron:alert`，**单一写者：worker/src/index.ts 的 scheduled**）：`{ open, since, lastNotifiedOn }`。
+  - 进入异常期发一封「监控异常」，`since` 记首次异常时间；
+  - **异常期内每天最多一封**（`lastNotifiedOn` 比日期），避免每天刷同一封；
+  - 恢复正常时若 `open` 为 true，发一封「监控已恢复」并清空状态；恢复通知发送失败则保留 `open`，下次再试。
+- 告警**直发不走 outbox**：坏消息要马上到，不能排在五腿邮件后面等下次 flush。出口仍是 `worker/src/lib/notify.ts` 的 `sendOpsEmail`（内部 `sendEmail`），保持「notify 是唯一发送出口」。
+- 时间戳一律北京时间（`beijingStamp()` 用 `Asia/Shanghai`），与本项目 cron 时区的口径一致。
+- **边界**：这套告警只覆盖「跑了但出错」。「根本没跑」（触发丢失、Worker 被删）不会有任何消息，只能靠外部心跳 `HEALTHCHECK_URL`（healthchecks.io 之类，失败 ping `<url>/fail`）。别把两者混为一谈。
+
 ## 五腿组合（core/src/strategy/five-etf.ts 纯决策 + worker/src/lib/five-etf.ts I/O）
 
 - 与信号监控共用 cron（scheduled 里先跑 `runMonitor` 再跑 `runFiveEtf`）。
@@ -164,6 +185,7 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-write
 - **规则不可配置**：只认 `core/src/rules.ts` 的 `RULES`；KV 里没有也不应有 `rules` 键（两个 namespace 均已确认无此键，注册表 `core/src/keys.ts` 已移除该条目）；`PUT /api/rules`、页面编辑器、任何 KV 覆盖均已删除，不要重新引入。
 - 前端 `monitor.js` 依赖 `monitor.html` 里的元素 id，改布局别动 id。
 - **`pe:*` 只认 `PE_HISTORY`**：`monitoring.ts` 的 `erp_csi300` / `pe_percentile_*` 必须用 `peKv`（= `env.PE_HISTORY`），不要用 `MONITOR_KV`。`MONITOR_KV.pe:000300` 是历史遗留孤儿键（停在 20261111），已无人读写，别再接回去。
+- **`cron:alert` 只归 `worker/src/index.ts` 的 scheduled 写**：Pages 与五腿编排层都不要碰它；其中 `open` 是「异常期」的唯一判据，手动清空它等于放弃「已恢复」通知，只在确认线上一切正常时才手工删。
 - 数据源第三方公开接口，有变动/限流风险；短期 HTTP 缓存用 `@quant/core` 的 `fetchCached`。
 
 ## 修改约定（重要）

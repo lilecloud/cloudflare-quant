@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# pre-push hook：推送 v* 标签时自动部署 Worker + Pages。
+#
+# 启用（每台机器一次）：git config core.hooksPath .githooks
+# 临时跳过部署：SKIP_DEPLOY=1 git push origin v3.6
+# 跳过对拍（不建议）：SKIP_PARITY=1 git push origin v3.6
+#
+# 设计取舍：
+# - 只在 refs/tags/v* 上触发，普通分支推送不动线上；
+# - 部署发生在 push 完成之前（Git 没有 post-push hook）。部署用的是本地工作区，
+#   与远端无关，因此 push 因网络失败时线上可能先行——重推即可，部署幂等；
+# - 部署失败不阻塞 push（exit 0）：代码已过对拍，tag 该上去，部署可以单独重跑。
+
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+tags=()
+
+while read -r local_ref _local_sha _remote_ref _remote_sha; do
+  case "$local_ref" in
+    refs/tags/v*) tags+=("${local_ref#refs/tags/}") ;;
+  esac
+done
+
+if [ ${#tags[@]} -eq 0 ]; then
+  exit 0
+fi
+
+if [ "${SKIP_DEPLOY:-0}" = "1" ]; then
+  echo "[hook] 检测到 tag 推送：${tags[*]}，SKIP_DEPLOY=1 → 跳过部署"
+  exit 0
+fi
+
+echo "[hook] 检测到 tag 推送：${tags[*]} → 自动部署 Worker + Pages"
+if ! bash "$ROOT/scripts/deploy-all.sh" "${tags[*]}"; then
+  echo "[hook] 部署未全部成功，push 仍然继续；可手动重跑：scripts/deploy-all.sh ${tags[*]}" >&2
+fi
+
+exit 0

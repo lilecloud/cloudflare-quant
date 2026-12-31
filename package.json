@@ -10,7 +10,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "types": "wrangler types",
-    "parity": "node worker/test/parity/run.mjs && node worker/test/parity/state.mjs && node pages/test/put-writer.mjs"
+    "parity": "node worker/test/parity/run.mjs && node worker/test/parity/state.mjs && node pages/test/put-writer.mjs",
+    "test:cron-alert": "node worker/test/cron-alert.mjs"
   },
   "dependencies": {
     "xlsx": "^0.18.5"

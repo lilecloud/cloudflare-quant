@@ -22,3 +22,13 @@ export async function sendFiveEtfEmail(
 ): Promise<boolean> {
   return sendEmail({ subject, text, html }, env);
 }
+
+/** 运维类通知（cron 异常 / 恢复）：走同一出口，不发 outbox，因为告警要尽快到达。 */
+export async function sendOpsEmail(
+  subject: string,
+  text: string,
+  env: NotifyEnv,
+  html?: string,
+): Promise<boolean> {
+  return sendEmail({ subject, text, html }, env);
+}

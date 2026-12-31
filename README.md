@@ -140,6 +140,14 @@ AGENTS.md
 
 ## 部署
 
+推 `v*` 标签就会自动部署（`.githooks/pre-push` → `scripts/deploy-all.sh`：先对拍，再 Worker、再 Pages）。每台机器启用一次：
+
+```bash
+git config core.hooksPath .githooks
+```
+
+手动部署：
+
 ```bash
 npm install
 
@@ -150,9 +158,21 @@ npx wrangler pages deploy public --project-name quant --commit-dirty=true
 # 部署 Worker（cron）
 cd ../worker
 npx wrangler deploy
+
+# 或者一条命令做完（含对拍，自动清代理）
+scripts/deploy-all.sh v3.6
 ```
 
+`wrangler` 必须直连：走系统代理会 `fetch failed`，脚本已自动 `unset *_proxy`。
+
 首次创建 Pages 项目：`npx wrangler pages project create quant --production-branch main`。
+
+## 运行异常告警
+
+- cron 的两段任务（信号监控、五腿策略）各自兜错；任一段抛错就发一封「监控异常」邮件，写明失败环节与错误信息。
+- 异常期间**每天最多一封**（`MONITOR_KV` 的 `cron:alert` 记状态），避免刷屏；恢复正常后自动发一封「监控已恢复」并清空状态。
+- 告警直发、不走 outbox：坏消息要马上到，不该排在五腿邮件后面等下次 flush。
+- 这套告警只覆盖「跑了但出错」。**「根本没跑」**（触发丢失、Worker 被删）没有消息就无从得知，只能靠外部心跳：`HEALTHCHECK_URL` secret（healthchecks.io 之类），失败时 ping `<url>/fail`。
 
 ## 已知限制
 
