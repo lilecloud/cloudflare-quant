@@ -96,4 +96,16 @@
 
 **什么情况下才值得换**：本地全历史回测（20 年 × 多标的逐日）、组合参数搜索、蒙特卡洛这类真 CPU 密集任务——且那些应该在本机或队列里跑，不该塞进 Worker。
 
+### 附：真要缩短 cron 墙钟，改并行比换语言有效得多
+
+`worker/src/lib/monitoring.ts` 里有三处串行的外部 HTTP，一次 cron 要顺序等：
+
+- L131 附近，规则是 `for (const rule of rules) await computeIndicator(...)` 逐条串行。默认两条规则各自要拉一次外部数据（一条走 `computeSpreadPercentile` 的 12 年序列，一条走 `fetchIndicator` + 国债），并行化能省掉整整一条链。
+- L68 `fetchIndicator(code)` 与 L69 `fetchTreasury10Y()` 串行，可 `Promise.all`。
+- L43 `refreshAndGet(peKv,'000300')` 与 L45 `fetchTreasury10Y()` 同理（`erp_csi300` 不在默认规则里，属代码卫生）。
+
+`worker/src/lib/five-etf.ts` L106 `refreshAndGet(env.PE_HISTORY,'000300')` 与 L108 `fetchQuotes()` 也是串行，可并行。
+
+注意边界：只动 I/O 编排，不碰决策层；`refreshAndGet` 自身的增量游标读写要各自保持顺序，不要把同一个 key 的读与写拆到两个并发分支里。按 `/__run` 4.2 s 的实测，这两处并行的量级是 0.5–2 s，比换运行时省下的「<10 ms」高两个数量级。
+
 顺带记录一条排障经验：`wrangler tail` 走直连会 `ETIMEDOUT`（`api.cloudflare.com` 解析被污染），走代理大概率 `fetch failed`；本次没能拿到线上 `cpuTime` 实测，上面的 CPU 结论由「墙钟 vs 网络量级 + 未触发 1102」推得，若以后要精确数字，可在 Worker 里临时包一层 `performance.now()` 打印后回滚。
