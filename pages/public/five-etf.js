@@ -69,7 +69,7 @@ function renderLatest(latest, portfolio) {
     { k: '沪深300 PE-TTM', v: fmtNum(latest.pe), sub: `数据日期 ${latest.peDate ?? '—'}` },
     { k: '执行档位', v: `<span class="${bandClass}">${esc(latest.bandName)}</span>`, sub: latest.bandReason },
     { k: '513500 溢价', v: premiumText, sub: '溢价 >4% 本月不买标普' },
-    { k: '总市值', v: `${fmtNum(latest.totalValue, 0)} 元`, sub: '含短融（蓄水池）' },
+    { k: '总市值', v: `${fmtNum(latest.totalValue, 0)} 元`, sub: `快照 ${latest.quoteDate ?? '—'}（含短融与现金）；改份额/现金后见下方「我的持仓」实时值` },
   ].map((s) => `<div class="stat"><div class="k">${s.k}</div><div class="v small">${s.v}</div><div class="hint">${esc(s.sub ?? '')}</div></div>`).join('');
 
   const hasOrder = latest.orders && latest.orders.length > 0;
@@ -200,29 +200,56 @@ function bandTag(band) {
   return `<span class="tag ${esc(band)}">${esc(BAND_CN[band] ?? band)}</span>`;
 }
 
+// 「我的持仓」用实时口径：拿 latest 快照里的单价（currentWeights × totalValue ÷ 快照份额）
+// 乘当前填的份额，再加 portfolio.cash，得到「当前总资产 / 占比」。
+// 这样刚改完现金或份额就能看到它被算进去，不用等下一次日更重算。
+function liveAssets(portfolio, latest) {
+  const baseTotal = Number(latest?.totalValue ?? 0);
+  const cw = latest?.currentWeights ?? {};
+  const price = {};
+  for (const leg of LEG_ORDER) {
+    const shares = Number(portfolio?.positions?.[leg] ?? 0);
+    const mv = (cw[leg] ?? 0) * baseTotal;
+    price[leg] = shares > 0 && mv > 0 ? mv / shares : null;
+  }
+  const marketValue = {};
+  let sum = 0;
+  for (const leg of LEG_ORDER) {
+    const shares = Number(portfolio?.positions?.[leg] ?? 0);
+    const mv = price[leg] != null ? price[leg] * shares : 0;
+    marketValue[leg] = mv;
+    sum += mv;
+  }
+  const total = sum + Number(portfolio?.cash ?? 0);
+  const weights = {};
+  for (const leg of LEG_ORDER) weights[leg] = total > 0 ? marketValue[leg] / total : 0;
+  return { marketValue, total, weights, price };
+}
+
 function renderView(portfolio) {
   if (!portfolio) return;
   const tbody = $('portfolio-view-tbody');
-  const total = lastLatest?.totalValue ?? 0;
+  const live = liveAssets(portfolio, lastLatest);
   tbody.innerHTML = '';
   for (const leg of LEG_ORDER) {
     const shares = Number(portfolio.positions?.[leg] ?? 0);
-    const w = lastLatest?.currentWeights?.[leg];
-    const mv = w === undefined || w === null ? null : w * total;
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${esc(LEG_INFO[leg].name)}</td><td class="num-r num hide-sm">${LEG_INFO[leg].code}</td>
       <td class="num-r num">${fmtNum(shares, 0)}</td>
-      <td class="num-r num">${fmtNum(mv, 0)}</td>
-      <td class="num-r num">${fmtPct(w)}</td>`;
+      <td class="num-r num">${fmtNum(live.marketValue[leg], 0)}</td>
+      <td class="num-r num">${fmtPct(live.weights[leg])}</td>`;
     tbody.appendChild(tr);
   }
+  const snapDiff = Math.abs(live.total - Number(lastLatest?.totalValue ?? 0));
   $('portfolio-view-meta').innerHTML = `<div class="meta-row">
     <span><span class="k">账户现金</span> ${fmtNum(portfolio.cash ?? 0, 2)} 元</span>
+    <span><span class="k">总资产</span> ${fmtNum(live.total, 0)} 元<small class="muted">（五腿市值＋现金，按 ${esc(lastLatest?.quoteDate ?? '最新行情')} 价估算）</small></span>
     <span><span class="k">当前执行档位</span> ${bandTag(portfolio.activeBand)}</span>
     <span><span class="k">最近换档</span> ${esc(portfolio.lastSwitch ?? '—')}</span>
     <span><span class="k">季末再平衡</span> ${esc(portfolio.lastRebalance ?? '—')}</span>
     <span><span class="k">标普缺口起算</span> ${esc(portfolio.spxGapSince ?? '—')}</span>
-  </div>`;
+  </div>
+  ${snapDiff > 1 ? `<div class="hint">⚠️ 当前份额/现金与「本月执行清单」用的快照不一致（差 ${fmtNum(snapDiff, 0)} 元）。清单按 ${esc(lastLatest?.quoteDate ?? '上次')} 的持仓算，下次日更（工作日 20:00）按新持仓重算；上面的总资产与占比已是实时值。</div>` : ''}`;
 }
 
 // 查看态 / 编辑态互斥；表单元素始终在 DOM 里，只是 hidden，所以 collectForm 照常读值。
@@ -322,7 +349,7 @@ async function savePortfolio() {
       else msg += ' 未涉及档位变更。';
       hint.textContent = msg;
     } else {
-      hint.textContent = '已保存（份额无变化，视为未调仓）。';
+      hint.textContent = `已保存：账户现金 ${fmtNum(collectForm().cash, 2)} 元，已计入总资产；份额无变化，视为未调仓，清单等下次日更按新持仓重算。`;
     }
   } catch (err) {
     showError('保存失败：' + err.message);
