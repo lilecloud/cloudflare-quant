@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# pre-push hook：推送 v* 标签时自动部署 Worker + Pages。
+# pre-push hook：推送 v* 标签前先跑测试，通过才允许推；部署交给 GitHub Actions。
 #
 # 启用（每台机器一次）：git config core.hooksPath .githooks
-# 临时跳过部署：SKIP_DEPLOY=1 git push origin v3.6
-# 跳过对拍（不建议）：SKIP_PARITY=1 git push origin v3.6
+# 临时跳过测试：SKIP_TESTS=1 git push origin v3.9
 #
-# 设计取舍：
-# - 只在 refs/tags/v* 上触发，普通分支推送不动线上；
-# - 部署发生在 push 完成之前（Git 没有 post-push hook）。部署用的是本地工作区，
-#   与远端无关，因此 push 因网络失败时线上可能先行——重推即可，部署幂等；
-# - 部署失败不阻塞 push（exit 0）：代码已过对拍，tag 该上去，部署可以单独重跑。
+# 为什么门禁放本地、部署放 CI：
+# - 测试（npm run parity，80 项，纯 Node）秒级完成，本地跑最快；错了当场拦住，不产生一条失败的 CI 记录。
+# - 部署需要 Cloudflare 凭据与稳定网络，交给 GitHub Actions：任何来源的 tag 推送都会部署
+#   （包括网页上打 tag、换机器推送），不再依赖「这台机器设过 hooksPath」。
+# - CI 里同样会再跑一次 parity：本地门禁是快反馈，CI 才是权威门禁。
 
 set -uo pipefail
 
@@ -26,14 +25,20 @@ if [ ${#tags[@]} -eq 0 ]; then
   exit 0
 fi
 
-if [ "${SKIP_DEPLOY:-0}" = "1" ]; then
-  echo "[hook] 检测到 tag 推送：${tags[*]}，SKIP_DEPLOY=1 → 跳过部署"
+if [ "${SKIP_TESTS:-0}" = "1" ]; then
+  echo "[hook] 检测到 tag 推送：${tags[*]}，SKIP_TESTS=1 → 跳过测试直接推送（不推荐）"
   exit 0
 fi
 
-echo "[hook] 检测到 tag 推送：${tags[*]} → 自动部署 Worker + Pages"
-if ! bash "$ROOT/scripts/deploy-all.sh" "${tags[*]}"; then
-  echo "[hook] 部署未全部成功，push 仍然继续；可手动重跑：scripts/deploy-all.sh ${tags[*]}" >&2
+echo "[hook] 检测到 tag 推送：${tags[*]} → 先跑回归测试（npm run parity）"
+if (cd "$ROOT" && npm run parity > /tmp/quant-parity.log 2>&1); then
+  pass="$(grep -c '^PASS' /tmp/quant-parity.log 2>/dev/null || true)"
+  echo "[hook] 测试通过（${pass} 项），允许推送"
+  echo "[hook] 部署由 GitHub Actions 在 tag 推送后自动执行"
+  exit 0
 fi
 
-exit 0
+echo "[hook] 测试未通过，已阻止推送 tag（完整日志 /tmp/quant-parity.log）" >&2
+grep -E '^FAIL|不一致' /tmp/quant-parity.log | head -20 >&2
+echo "[hook] 修好后重推；确需跳过：SKIP_TESTS=1 git push origin ${tags[*]}" >&2
+exit 1

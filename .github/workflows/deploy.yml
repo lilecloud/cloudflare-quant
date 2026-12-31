@@ -1,0 +1,51 @@
+name: deploy
+
+# 推 v* 标签即部署（Worker + Pages）。本地 .githooks/pre-push 只在推送前跑测试做快反馈，
+# 真正的部署入口在这里：不依赖某台机器是否设过 core.hooksPath。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch: {} # 允许手动重跑（默认部署当前默认分支最新提交）
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      # 权威门禁：80 项回归（15 场景 + 连续性链 + 状态机 e2e + Pages PUT 写入护栏）。
+      # 纯 Node（esbuild + miniflare），不再依赖父仓库的 Python 基线。
+      - name: 回归测试
+        run: npm run parity
+
+      - name: 部署 Worker（cron）
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+
+      # 必须在 pages/ 目录执行：wrangler 才会编译上传 functions/（API 与口令门），
+      # 在仓库根指定 pages/public 只会传静态文件。
+      - name: 部署 Pages（页面 + API + 口令门）
+        working-directory: pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler pages deploy public --project-name quant --commit-dirty=true

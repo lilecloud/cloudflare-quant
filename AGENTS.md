@@ -32,17 +32,19 @@ cd worker && npx wrangler deploy   # 部署 Worker（cron）
 npx wrangler deploy --dry-run      # 在 worker/ 下：只打包不部署
 npx wrangler dev --test-scheduled  # 在 worker/ 下：本地跑 cron
 node --check pages/public/monitor.js
-scripts/deploy-all.sh v3.6         # 一次做完：对拍 → Worker → Pages（自动 unset *_proxy）
+scripts/deploy-all.sh v3.9         # 应急手动部署：测试 → Worker → Pages（自动 unset *_proxy）
 ```
 
-## 发版与自动部署
+## 发版与自动部署（测试在本地，部署在 CI）
 
-- 推 `v*` 标签 → `.githooks/pre-push` 触发 `scripts/deploy-all.sh`（对拍 → Worker → Pages）。
-- **每台机器启用一次**：`git config core.hooksPath .githooks`。没设过这台机器时 hook 不生效，推送 tag 不会部署。
-- 临时跳过：`SKIP_DEPLOY=1 git push origin v3.6`；跳过对拍（不建议）：`SKIP_PARITY=1`。
-- Git 没有 post-push hook，部署发生在 push 完成之前；部署用本地工作区、与远端无关，push 失败时重推即可（部署幂等）。
-- **部署结果不阻塞 push**（hook `exit 0`）：代码已过对拍，tag 该上去，部署可单独重跑 `scripts/deploy-all.sh <tag>`。
-- `scripts/deploy-all.sh` 内部 `unset` 所有 proxy 变量——`wrangler` 走代理必 `fetch failed`，而 `git push` 需要代理，两者在同一过程里冲突，只能由脚本显式处理。
+流程拆成两段：**推送 tag 前在本地跑测试做门禁，tag 推上去由 GitHub Actions 部署。**
+
+- **本地门禁**：`.githooks/pre-push` 检测到 `refs/tags/v*` 就跑 `npm run parity`；**失败则阻止推送**（`exit 1`）。每台机器启用一次：`git config core.hooksPath .githooks`；没设过的机器没有本地门禁，但 CI 仍会拦。
+- **CI 部署**：`.github/workflows/deploy.yml` 由 `push: tags: v*`（以及手动 `workflow_dispatch`）触发：`npm ci` → `npm run parity` → `wrangler deploy`（worker/）→ `wrangler pages deploy public --project-name quant`（pages/）。
+- **CI 需要的两个 repo secret**：`CLOUDFLARE_API_TOKEN`（需 Workers Scripts:Edit + Pages:Edit 权限）、`CLOUDFLARE_ACCOUNT_ID`。缺任一个，部署步骤会失败，测试步骤仍会跑。
+- CI 的优势是**任何来源的 tag 推送都会部署**（网页上打 tag、换机器、`git push --tags` 都算），不再依赖某台机器设过 hooksPath。本地 hook 只是给人看的快反馈，CI 才是权威门禁。
+- 应急手动部署（CI 不可用时）：`scripts/deploy-all.sh <tag>`，同样先跑测试再部署；脚本内部 `unset` 所有 proxy 变量——`wrangler` 走代理必 `fetch failed`，而 `git push` 需要代理，两者在同一过程里冲突，只能由脚本显式处理。
+- 临时跳过本地门禁：`SKIP_TESTS=1 git push origin v3.9`（不推荐，CI 仍会跑测试）。
 
 ## 目录结构
 
@@ -139,7 +141,7 @@ worker/
 ## 五腿组合（core/src/strategy/five-etf.ts 纯决策 + worker/src/lib/five-etf.ts I/O）
 
 - 与信号监控共用 cron（scheduled 里先跑 `runMonitor` 再跑 `runFiveEtf`）。
-- **纯决策**（`classifyPE` / `calcOrders` / `buildDecision` / `formatEmail` 与全部阈值常量）在 `core/src/strategy/five-etf.ts`；`worker/src/lib/five-etf.ts` 只做取数 → 调决策 → 落状态 → 发通知，并把这些函数原样转出口（对拍脚本仍按该路径打包）。
+- **纯决策**（`classifyPE` / `calcOrders` / `buildDecision` / `formatEmail` 与全部阈值常量）在 `core/src/strategy/five-etf.ts`；`worker/src/lib/five-etf.ts` 只做取数 → 调决策 → 落状态 → 发通知，并把这些函数原样转出口（`worker/test/parity/*.mjs` 仍按该路径打包，别改名或删掉）。
 - PE 复用 `PE_HISTORY` 的 `pe:000300`（经 `data/read.getPEHistory` 增量拉取）；ETF 价格 / IOPV 走 `data/sources/quotes`（腾讯 GBK 为主，失败降级东财 ulist.np → 无 IOPV → 溢价置 null → 按 >4% 不买标普）。
 - 状态全部在 `MONITOR_KV` 的 `five_etf:*` 前缀，读写统一经 `core/src/data/five-etf-store.ts`（key 只来自 `core/src/keys.ts`）：`portfolio`（持仓配置）/ `state`（月检进度、pendingBand、冷却、溢价与偏离签名、dataIssueOpen）/ `latest`（日更展示）/ `lastReview`（最近一次月检清单，不被次日覆盖）/ `history`（近 50 次月检）/ `quotes:<date>`（行情快照，TTL 400 天，含腾讯 PE 参考值）/ `mail:pending:*`、`mail:sent:*`（outbox）。
 - Pages `/api/five-etf` 只读写 `five_etf:portfolio / latest / lastReview / history / state`，不参与计算；校验与保存都调 core（`validatePortfolio` / `savePortfolio`），不再复制 key 常量。PUT 保存后清空 `pendingBand / pendingSince / lastEmergencySignature / lastPremiumClass`。
@@ -153,25 +155,26 @@ worker/
 - 月检在下月 PE 出现后按上月最后 PE 计算；数据缺失/过旧只发一次数据异常提醒（dataIssueOpen 标记），恢复后发恢复通知；不发买卖结论。
 - 切换建议进入 `pendingBand` 待确认：期间抑制非月末偏离预警；用户在页面把 activeBand 改成与建议一致即自动确认。**挂起 ≥ `PENDING_ALERT_MONTHS`（3）个月仍未确认则恢复偏离预警**，并在 notes 里写明原因，避免漏执行后长期没有任何提醒。`pendingSince` 只在**新的挂起建议**出现时置位（同一条建议每月重提不刷新，挂起月数才真实累计）；当候选档回到当前档（PE 反转、建议真正作废）时，月检与日更两条路径都会清空 `pendingBand/pendingSince`，避免残留建议触发过时的恢复预警文案。
 - **「建议作废」的判据必须共用 `suggestionVoided(pe, activeBand)`（P1-1）**：判据 = 不在临界缓冲带 **且** 按数值判档已回到当前档。缓冲带按手册是「本月不动作」，不算作废；早先月检只看 `changedBand`，PE 落在 13.0–13.1 时会把挂起建议当「候选回到当前档」清掉，与同日更路径的缓冲带守卫自相矛盾，结果是 PE 在临界带反复时建议被反复作废重建、「已挂 N 个月」永远攒不到 3 个月。两条路径**不要各自内联判断**。
-- **`lastSwitch` 只记录「真的换了档」（P1-13）**：`decision.post.lastSwitch` 是「假设你照清单成交了」的投影（与 `five_leg.py` 的 `_post` 同义，基线本身不落盘），**月检分支绝不回写它**。写入只走确认通道：页面「确认已按建议成交」（PUT `lastSwitch=pendingSince, confirm:true`）或用户直接改 `activeBand`（记当月）。未确认 → `lastSwitch` 不变 → 冷却不成立 → **每月月检继续重提**，并把「已挂 N 个月未确认」写进 notes。纯决策层的 `post` 语义不要改，`run.mjs` 拿它跟 Python 逐项对拍。
+- **`lastSwitch` 只记录「真的换了档」（P1-13）**：`decision.post.lastSwitch` 是「假设你照清单成交了」的投影（只存在于返回值，不落盘），**月检分支绝不回写它**。写入只走确认通道：页面「确认已按建议成交」（PUT `lastSwitch=pendingSince, confirm:true`）或用户直接改 `activeBand`（记当月）。未确认 → `lastSwitch` 不变 → 冷却不成立 → **每月月检继续重提**，并把「已挂 N 个月未确认」写进 notes。纯决策层的 `post` 语义不要改，`run.mjs` 用它对固定期望值逐项回归。
 - **缺口计时在日更路径也要落盘（P1-14）**：日常分支发现 `post.spxGapSince` 与已存值不同（null→月份 / 月份→null）就重读 KV 后只 patch 这一个字段。否则缺口若在月中出现，起算点要等下次月检，最多晚一个月，期间「已停 N 个月」与停放档位都按 0 月算。
 - 首次运行（无 activeBand）自动按 PE 数值初始化档位并发初始化邮件；持仓未录入前 status=needs_setup、无清单。
 - 持仓配置在 `/five-etf` 页面录入；策略只出建议清单，不自动下单。
 - **现金口径（用户约定）**：用户把所有可用现金都停在短融 511360（PARK 腿），因此 `portfolio.cash` 恒为 **0**。`portfolioValue` 的 total = 各腿市值 + cash，短融已计入市值，再填 cash 会重复计一次、把买入金额算虚。录入/改持仓时不要凭截图猜一个现金数。
 - 手动入口：`/__run-five-etf`（重跑策略）、`/__probe`（腾讯接口探活）。心跳：scheduled 结束后 ping `HEALTHCHECK_URL`（secret，失败带 `/fail`）。
 
-## 对拍测试（改引擎前必跑）
+## 引擎回归测试（改引擎前必跑）
 
 ```bash
 npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-writer.mjs（共 80 项）
 ```
 
-- `run.mjs`：esbuild 打包 JS 引擎 + 父仓库 `5-etf/scripts/five_leg.py`（**两边规则必须同步改**，单方面改 JS 会立刻对拍失败），对 15 个场景断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/满 6 月继续国债/清空/重计）。场景分三类：建仓期（S1/S3/S10，`deploy` 补齐、不走权重带）、满仓期（S4–S6/S15，5pp 与 10pp）、缺口停放（S7–S9 + S12–S14，覆盖一手降级链的三个分支）。**缺口落点用 `expectNotes` 断言**：钱最终买到哪个标的会被季末权重带的目标金额叠加掩盖（diff 常不足一手），只有 notes 能反映「短融 / 国债 / 留现金」的决策。
+- `run.mjs`：esbuild 打包 JS 引擎，对固定期望值做 15 个场景的 golden 回归，断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/满 6 月继续国债/清空/重计）。场景分三类：建仓期（S1/S3/S10，`deploy` 补齐、不走权重带）、满仓期（S4–S6/S15，5pp 与 10pp）、缺口停放（S7–S9 + S12–S14，覆盖一手降级链的三个分支）。**缺口落点用 `expectNotes` 断言**：钱最终买到哪个标的会被季末权重带的目标金额叠加掩盖（diff 常不足一手），只有 notes 能反映「短融 / 国债 / 留现金」的决策。
 - `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、pendingBand 抑制与自愈、月检 lastReview 与状态回写、反向切换冷却阻挡、数据故障只报一次与恢复通知；另覆盖 P1-13（月检不写 lastSwitch、未确认继续重提、挂起月数进 notes、挂 3 个月恢复预警）与 P1-14（日更缺口出现即置位、补上即清空、日更不碰 lastSwitch），N1 连续 4 个月未确认的连续性（pendingSince 保持首月、第 4 个月恢复预警）与建议作废清空（日更/月检两条路径），P1-1 缓冲带内不作废（两条路径都保留），以及建仓期语义（冷却挡住档位仍 deploy 补齐、deploy 不写 lastSwitch、建仓期不发偏离预警且 notes 不出现 pp 计算）。**`realPortfolio` 是建仓期持仓、`fullPortfolio` 是满仓期持仓**：涉及偏离预警/权重带/冷却无单的用例必须用 `fullPortfolio`，用错会测不到。`__spxIopv` 桩变量可把标普溢价调到 0 来验证缺口被买掉后的清空。
 - `pages/test/put-writer.mjs`：esbuild 打包 Pages `functions/api/five-etf.ts` + miniflare 内存 KV，直接调 `onRequestPut`，守引擎进度字段单一写者（旧标签页普通保存不覆盖、确认采信建议月份、改档位记当月、显式回填 spxGapSince 被采信）。
-- 依赖父仓库 `.venv/bin/python`（含 `duckdb` 外的纯标准库 five_leg）；换机器用 `FIVE_ETF_PYTHON=/path/to/python npm run parity` 覆盖。
+- **Python 基线 `5-etf/scripts/five_leg.py` 已退役**（功能迁移完成，`5-etf/` 目录计划删除）：不再做跨语言对拍，只对固定期望值回归。期望值必须是实测 dump 出来的数字，**不要手算**；改规则后同步更新对应场景的 `expect` / `expectNotes`。不要再引入任何跨语言对拍。
+- 测试依赖显式声明在 `devDependencies`（`esbuild` / `miniflare`），不要依赖 wrangler 的传递依赖——CI 用 `npm ci`，传递依赖不受你控制。
 - 两个脚本仍以 `worker/src/lib/five-etf.ts` 为打包入口（该文件已转出口 core 的纯决策函数）；`state.mjs` 用路径桩替换 `./csindex` 与 `./notify`，因此这两个薄壳文件**不要改名或删掉**，也不要让 five-etf 绕过它们直接 import core 的同名能力。
-- 全部 PASS 才能改别处；**部署 Worker 前必跑**（`npx wrangler deploy --dry-run && npm run parity`）。
+- 全部 PASS 才能改别处；**推 tag 前必跑**（CI 与本地 hook 都会跑，本地先跑能省一次失败的 CI 记录）。
 - 真 workerd 冒烟（验证 xlsx/GBK 等 Node 跑不出来的能力）：用 miniflare 加载 esbuild（`platform=neutral`）打好的 `worker/src/index.ts`，请求 `/__run`、`/__run-five-etf`、`/__probe`。Node 里 xlsx 会报 `Dynamic require of "stream"`，那是 Node 打包假阳性，不是线上问题。
 
 ## 已知限制

@@ -1,18 +1,17 @@
-// 对拍测试：同一输入分别喂 JS buildDecision 与 Python five_leg.decide()，
-// 断言档位 / mode / 下单清单 / post 状态回写逐项一致（评审清单 §6.3 + §14.6）。
-// 运行：npm run parity（需 ../.venv/bin/python 可执行 five_leg，见根仓库 5-etf/；可用 FIVE_ETF_PYTHON 覆盖）。
+// 引擎回归测试（golden）：15 个场景 + 5 个月连续性链，断言 JS buildDecision 的
+// 档位 / mode / 下单清单 / post 状态回写与实测期望值逐项一致（评审清单 §6.3 + §14.6）。
+// Python 基线 five_leg.py 已退役，本测试不再跨语言对拍，只对固定期望值回归。
+// 期望值必须是实测 dump 出来的数字，不要手算；改规则后同步更新对应场景。
+// 运行：npm run parity（纯 Node，无 Python 依赖，CI 与本地一致）。
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../../..');            // cloudflare-quant/
-const QUANT_ROOT = resolve(REPO_ROOT, '..');            // 父仓库（含 5-etf / .venv）
-const FIVE_LEG_DIR = join(QUANT_ROOT, '5-etf', 'scripts');
-const PYTHON_BIN = process.env.FIVE_ETF_PYTHON || join(QUANT_ROOT, '.venv', 'bin', 'python');
 const ESBUILD = join(REPO_ROOT, 'node_modules', '.bin', 'esbuild');
 
 const PRICES = { RED: 1.3897, A500: 1.0610, SPX: 2.6000, GOLD: 7.3860, BOND: 134.759, PARK: 114.335 };
@@ -23,7 +22,7 @@ const LEGS = ['RED', 'A500', 'SPX', 'GOLD', 'BOND', 'PARK'];
 function scenario({ positions, cash, band, lastSwitch, spxGapSince, pe, review, iopv, emergency = false, expect, expectMode, expectBand, expectPost = null, expectNotes = [] }) {
   return {
     positions, cash, band, lastSwitch, spxGapSince, pe, review, iopv, emergency,
-    expect: expect ?? null,        // null = 只比 JS 与 Python 一致性，不锚定期望
+    expect: expect ?? null,        // null = 只做 notes 断言（缺口落点被权重带叠加掩盖时用）
     expectMode: expectMode ?? null,
     expectBand: expectBand ?? null,
     expectPost: expectPost ?? null,
@@ -84,7 +83,7 @@ const SCENARIOS = [
   }) },
   // S7–S9：标普缺口停放分支（溢价 10%：0–3 月短融 / 满 3 月转国债 / 满 6 月继续国债）
   // 注：「钱最终买到哪个标的」会被季末权重带的目标金额叠加掩盖（常见 diff 不足一手），
-  //     所以落点规则用 notes 断言（expectNotes），orders 只做 JS↔Python 一致性。
+  //     所以落点规则用 notes 断言（expectNotes），orders 不再用于这一层。
   { name: 'S7 缺口停 1 月→短融', ...scenario({
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-11',
@@ -199,39 +198,9 @@ function toQuote(sc) {
   };
 }
 
-function runPython(led, quote, emergency, pe) {
-  const pyInput = {
-    led: {
-      positions: Object.fromEntries(LEGS.map((leg) => [leg, { shares: led.positions[leg] }])),
-      cash: led.cash,
-      last_band: led.activeBand,
-      last_switch: led.lastSwitch,
-      last_rebalance: led.lastRebalance,
-      spx_gap_since: led.spxGapSince,
-    },
-    quotes: { as_of: quote.asOf, pe_ttm: pe, quotes: quote.prices, iopv: { SPX: quote.iopvSPX } },
-    emergency_only: emergency,
-  };
-  const raw = execFileSync(PYTHON_BIN, [join(HERE, 'py_driver.py')], {
-    input: JSON.stringify(pyInput),
-    env: { ...process.env, FIVE_LEG_DIR },
-    encoding: 'utf-8',
-  });
-  return JSON.parse(raw);
-}
-
 // ---------------------------------------------------------------- 主流程
 
 async function main() {
-  if (!existsSync(PYTHON_BIN)) {
-    console.error(`缺少 Python：${PYTHON_BIN}（可设 FIVE_ETF_PYTHON 覆盖）`);
-    process.exit(2);
-  }
-  if (!existsSync(join(FIVE_LEG_DIR, 'five_leg.py'))) {
-    console.error(`缺少 five_leg.py：${FIVE_LEG_DIR}`);
-    process.exit(2);
-  }
-
   const outDir = mkdtempSync(join(tmpdir(), 'five-etf-parity-'));
   const outFile = join(outDir, 'five-etf.mjs');
   execFileSync(ESBUILD, [
@@ -242,11 +211,8 @@ async function main() {
   const { buildDecision } = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
 
   let failed = 0;
-  const compare = (name, jsOut, pyOut, expected, noteCheck = null) => {
+  const compare = (name, jsOut, expected, noteCheck = null) => {
     const problems = [];
-    if (JSON.stringify(jsOut) !== JSON.stringify(pyOut)) {
-      problems.push(`JS≠Python\n      js: ${JSON.stringify(jsOut)}\n      py: ${JSON.stringify(pyOut)}`);
-    }
     if (expected && JSON.stringify(jsOut) !== JSON.stringify(expected)) {
       problems.push(`JS≠期望\n      js: ${JSON.stringify(jsOut)}\n   期望: ${JSON.stringify(expected)}`);
     }
@@ -270,29 +236,23 @@ async function main() {
       orders: normOrders(js.result.orders),
       post: js.post,
     };
-    const py = runPython(portfolio, quote, sc.emergency, sc.pe);
-    const pyMode = py.mode === 'band' ? (sc.emergency ? 'emergency' : 'rebalance') : py.mode;
-    const pyOut = { band: py.active_band, mode: pyMode, orders: normOrders(py.orders), post: py.post };
     const expected = sc.expect ? {
       band: sc.expectBand,
       mode: sc.expectMode,
       orders: normOrders(sc.expect.map(([l, s, n]) => ({ leg: l, side: s, shares: n }))),
       post: sc.expectPost,
     } : null;
-    compare(sc.name, jsOut, pyOut, expected, { notes: js.result.notes, wants: sc.expectNotes ?? [] });
+    compare(sc.name, jsOut, expected, { notes: js.result.notes, wants: sc.expectNotes ?? [] });
   }
 
-  // ── 连续性链：post 逐月回写，JS 与 Python 全程一致
+  // ── 连续性链：post 逐月回写，逐月断言缺口计时与停放落点
   let chainPortfolio = toPortfolio(CHAIN_BASE);
   let chainFailed = false;
   for (const step of CHAIN_STEPS) {
     const quote = { asOf: `${step.review}-30`, prices: PRICES, iopvSPX: step.iopv, timestamps: Object.fromEntries(LEGS.map((l) => [l, null])) };
     const js = buildDecision(chainPortfolio, quote, 11.5, `${step.review}-30`, step.review, false);
-    const py = runPython(chainPortfolio, quote, false, 11.5);
-    const pyMode = py.mode === 'band' ? 'rebalance' : py.mode;
     const jsOut = { band: js.result.activeBand, mode: js.result.mode, orders: normOrders(js.result.orders), post: js.post };
-    const pyOut = { band: py.active_band, mode: pyMode, orders: normOrders(py.orders), post: py.post };
-    const stepOk = compare(`链 ${step.review}`, jsOut, pyOut, null);
+    const stepOk = compare(`链 ${step.review}`, jsOut, null);
     const parkBuy = js.result.orders.some((o) => o.leg === 'PARK' && o.side === '买入');
     const bondBuy = js.result.orders.some((o) => o.leg === 'BOND' && o.side === '买入');
     if (js.post.spxGapSince !== step.expectGapSince) {

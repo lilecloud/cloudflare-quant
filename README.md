@@ -136,15 +136,19 @@ AGENTS.md
 - 持仓录入：`/five-etf` 页面保存到 `five_etf:portfolio`。**只做提示，不会自动下单。**
 - **切换建议 ≠ 已成交**：月检算出切换清单只进入「待确认」，不记成已切换。点页面「确认已按建议成交」（或直接改档位）才写入 `lastSwitch` 并起算 6 个月冷却；没确认则每月月检继续重提，并在邮件里写明这条建议挂了多久。挂满 3 个月未确认，非月末偏离预警自动恢复。
 - `lastRebalance` 与 `spxGapSince` 由引擎维护：缺口计时在月检和日更两条路径都会落盘（缺口出现即起算、补上即清空）。这三个进度字段在页面上只读展示，普通保存不会覆盖；`spxGapSince` 可通过 API 显式回填历史起始月。
-- 对拍测试：`npm run parity`，与 `5-etf/scripts/five_leg.py` 对拍 15 个场景 + 5 个月连续性链 + 状态机 e2e（共 80 项，含 post 状态回写断言，改引擎前必跑；`FIVE_ETF_PYTHON` 可覆盖 Python 路径）。**规则改动必须 JS 与 Python 同步改**。
+- 回归测试：`npm run parity`，15 个场景 + 5 个月连续性链 + 状态机 e2e + Pages PUT 写入护栏（共 80 项，纯 Node，改引擎前必跑）。**期望值是实测 dump 的固定值，改规则后同步更新对应场景**；早先的 Python 基线 `5-etf/` 已退役，不再跨语言对拍。
 
 ## 部署
 
-推 `v*` 标签就会自动部署（`.githooks/pre-push` → `scripts/deploy-all.sh`：先对拍，再 Worker、再 Pages）。每台机器启用一次：
+**测试在本地、部署在 CI**：推 `v*` 标签 → 本地 `.githooks/pre-push` 先跑 `npm run parity`（失败则阻止推送）→ 推成功后 GitHub Actions 部署 Worker 与 Pages。
+
+本地启用门禁（每台机器一次）：
 
 ```bash
 git config core.hooksPath .githooks
 ```
+
+CI 需要两个 repo secret：`CLOUDFLARE_API_TOKEN`（Workers Scripts:Edit + Pages:Edit）、`CLOUDFLARE_ACCOUNT_ID`。workflow 见 `.github/workflows/deploy.yml`，任何来源的 tag 推送都会触发（网页打 tag 也算）。
 
 手动部署：
 
@@ -159,7 +163,7 @@ npx wrangler pages deploy public --project-name quant --commit-dirty=true
 cd ../worker
 npx wrangler deploy
 
-# 或者一条命令做完（含对拍，自动清代理）
+# 应急手动部署（CI 不可用时；含测试，自动清代理）
 scripts/deploy-all.sh v3.6
 ```
 
