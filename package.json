@@ -7,11 +7,12 @@
     "core"
   ],
   "scripts": {
-    "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "types": "wrangler types",
-    "parity": "node worker/test/parity/run.mjs && node worker/test/parity/state.mjs && node pages/test/put-writer.mjs",
-    "test:cron-alert": "node worker/test/cron-alert.mjs"
+    "dev": "wrangler dev",
+    "parity": "tsc --noEmit && node worker/test/parity/run.mjs && node worker/test/parity/state.mjs && node pages/test/put-writer.mjs",
+    "test:cron-alert": "node worker/test/cron-alert.mjs",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types"
   },
   "dependencies": {
     "xlsx": "^0.18.5"
@@ -20,6 +21,7 @@
     "@cloudflare/workers-types": "^4.20241.0",
     "esbuild": "^0.17.19",
     "miniflare": "^3.20250718.3",
+    "typescript": "^5.9.3",
     "wrangler": "^3.114.17"
   }
 }

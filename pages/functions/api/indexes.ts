@@ -25,7 +25,7 @@ export async function onRequestOptions(): Promise<Response> {
   return new Response(null, { headers: corsHeaders });
 }
 
-export async function onRequestGet(context): Promise<Response> {
+export async function onRequestGet(context: { env: { PE_HISTORY: KVNamespace } }): Promise<Response> {
   const kv: KVNamespace = context.env.PE_HISTORY;
 
   try {

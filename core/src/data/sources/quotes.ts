@@ -1,6 +1,7 @@
 // 数据源：ETF 实时行情。腾讯为主、东财兜底，两条源的差异在归一后对调用方透明。
 // 只负责「取」+ 归一成 QuoteSnapshot，不负责存储（存储见 data/read.ts 的行情快照）。
-import { LEG_INFO, LEG_ORDER, Leg } from '../../instruments';
+import { LEG_INFO, LEG_ORDER } from '../../instruments';
+import type { Leg } from '../../types';
 import { chinaDateStr } from '../../time';
 
 export interface QuoteSnapshot {
