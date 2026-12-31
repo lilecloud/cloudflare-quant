@@ -169,18 +169,26 @@ export function renderFiveEtfEmail(
     : '';
 
   // 持仓与目标对照
+  // 现金＝场内短融 511360 + 券商余额理财（cash 只进总市值分母、没有独立一行），
+  // 用「Σ权重 < 1 的缺口」把现金并进 PARK 行，跟页面口径保持一致，六行占比才凑得满 100%。
+  const impliedCash = Math.max(
+    0,
+    1 - LEG_ORDER.reduce((sum, leg) => sum + (result.currentWeights[leg] ?? 0), 0),
+  );
   const weightRows = LEG_ORDER.map((leg) => {
     const cur = result.currentWeights[leg] ?? 0;
     const tgt = result.targetWeights[leg];
     const info = LEG_INFO[leg];
     const mv = cur * result.totalValue;
     if (tgt == null) {
+      // PARK 行：现金池（短融＋余额理财），目标恒 0%——这笔钱会按买入优先级逐步投出去
+      const cashW = cur + impliedCash;
       return [
-        `<b>${esc(info.name)}</b><div style="color:${C.faint};font-size:11px;margin-top:2px">${esc(info.code)}</div>`,
-        `<span style="${numStyle}">¥${money(mv)}</span>`,
-        `<span style="${numStyle}">${pct(cur)}</span>`,
-        `<span style="color:${C.faint}">停放</span>`,
-        `<span style="color:${C.faint}">—</span>`,
+        `<b>现金</b><div style="color:${C.faint};font-size:11px;margin-top:2px">${esc(info.code)} 短融 ＋ 余额理财</div>`,
+        `<span style="${numStyle}">¥${money(cashW * result.totalValue)}</span>`,
+        `<span style="${numStyle}">${pct(cashW)}</span>`,
+        `<span style="${numStyle};color:${C.sub}">0%</span>`,
+        `<span style="color:${C.faint}">待投出</span>`,
       ];
     }
     const devPp = Math.abs(cur - tgt) * 100;

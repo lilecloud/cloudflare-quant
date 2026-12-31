@@ -83,7 +83,9 @@ function renderLatest(latest, portfolio) {
   const total = latest.totalValue ?? 0;
   // 快照里「现金」（券商余额理财）没有单独一行，从权重缺口反推：Σ权重 < 1 的差额就是它。
   // 展示上把「短融 + 余额理财」并成一条「现金」，否则各行占比加起来不到 100%、看着像丢了钱。
-  const snapCashWeight = Math.max(0, 1 - LEG_ORDER.reduce((sum, leg) => sum + Number(latest.currentWeights?.[leg] ?? 0), 0));
+  const snapCashWeight = total > 0
+    ? Math.max(0, 1 - LEG_ORDER.reduce((sum, leg) => sum + Number(latest.currentWeights?.[leg] ?? 0), 0))
+    : 0;
   for (const leg of LEG_ORDER) {
     const info = LEG_INFO[leg];
     const o = orderMap.get(leg);
@@ -107,9 +109,9 @@ function renderLatest(latest, portfolio) {
       <td class="num-r num hide-sm">${leg === 'PARK' ? '短融+现金' : info.code}</td>
       <td class="num-r num">${fmtPct(nowPct)}</td>
       <td class="num-r num">${targetCell}</td>
-      <td class="num-r num">${fmtNum(now, 0)}</td>
+      <td class="num-r num">${fmtNum(now, 0)}${leg === 'PARK' ? '<small class="muted">短融</small>' : ''}</td>
       <td class="num-r num ${adjCls}">${adjTxt}</td>
-      <td class="num-r num">${fmtNum(o ? after : now, 0)}</td>
+      <td class="num-r num">${fmtNum(o ? after : now, 0)}${leg === 'PARK' ? '<small class="muted">短融</small>' : ''}</td>
       <td class="num-r num hide-sm">${o ? fmtNum(o.price, 3) : '—'}</td>
       <td class="num-r num hide-sm">${o ? fmtNum(o.amount, 0) : '—'}</td>`;
     tbody.appendChild(tr);
@@ -118,10 +120,11 @@ function renderLatest(latest, portfolio) {
   const foot = $('plan-foot');
   if (foot) {
     const parkPct = latest.currentWeights?.PARK;
+    const cashPct = parkPct == null ? null : parkPct + snapCashWeight;
     foot.innerHTML = `占比分母＝五腿市值 ＋ 短融 ＋ 券商余额理财的<strong>总资产</strong>（目标占比合计 100%，按同一分母算，可直接和现状比）。`
       + `短融是现金池、没有目标权重，所以它的钱会按买入优先级（红利→黄金→标普→A500→国债）逐步投出`
-      + (parkPct != null && parkPct > 0.01 ? `；当前 ${fmtPct(parkPct)} 属待投资金，不是超配` : '')
-      + '。';
+      + (cashPct != null && cashPct > 0.01 ? `；当前 ${fmtPct(cashPct)} 属待投资金，不是超配` : '')
+      + `。现金行的「份额」只指场内短融 511360，券商余额理财没有份额，市值与占比是两者合计。`;
   }
 
   if (latest.notes && latest.notes.length) {
