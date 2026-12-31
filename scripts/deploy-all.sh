@@ -16,7 +16,7 @@ unset https_proxy http_proxy all_proxy HTTPS_PROXY HTTP_PROXY ALL_PROXY
 
 fail=0
 
-echo "=== 0/3 对拍 npm run parity（tag: $TAG）==="
+echo "=== 0/3 对拍 npm run parity（tag: ${TAG}）==="
 if [ "${SKIP_PARITY:-0}" = "1" ]; then
   echo "SKIP_PARITY=1，跳过对拍"
 elif npm run parity > /tmp/quant-parity.log 2>&1; then
@@ -48,7 +48,7 @@ fi
 
 echo "=== 3/3 结果 ==="
 if [ $fail -ne 0 ]; then
-  echo "部署未全部成功（tag: $TAG）。修好后重跑：scripts/deploy-all.sh $TAG" >&2
+  echo "部署未全部成功（tag: ${TAG}）。修好后重跑：scripts/deploy-all.sh ${TAG}" >&2
   exit 1
 fi
-echo "部署完成：Worker + Pages（tag: $TAG）"
+echo "部署完成：Worker + Pages（tag: ${TAG}）"
