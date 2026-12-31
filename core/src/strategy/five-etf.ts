@@ -57,7 +57,10 @@ export interface RuntimeState {
 
 export const LOT = 100;
 export const MIN_TRADE = 3000;
-export const MIN_TOTAL_FOR_REBALANCE = 60000;
+// 建仓期阈值：总市值低于 10 万视为「建仓期」。建仓期按档位目标权重直接补齐
+// （不做 5pp 权重带、不计算偏离 pp、不受最小交易额 3,000 限制）；
+// 达到 10 万后才启用季末 5pp 权重带与非月末 10pp 例外。
+export const MIN_TOTAL_FOR_DEPLOY = 100000;
 export const COOLDOWN_MONTHS = 6;
 // 切换建议挂起超过这个月数仍未确认，就恢复非月末偏离预警（避免用户漏执行后长期没有任何提醒）。
 // 只影响预警抑制，不参与档位/冷却判定，故不影响与 five_leg.py 的对拍口径。
@@ -65,7 +68,7 @@ export const PENDING_ALERT_MONTHS = 3;
 export const PREM_BUY = 0.02;
 export const PREM_LIMIT = 0.04;
 export const TIER1 = 3; // 标普缺口 0–3 月停短融
-export const TIER2 = 6; // 3–6 月转国债；满 6 月不再折腾
+export const TIER2 = 6; // 3 月起转国债；满 6 月继续国债（不做二次替代），仍按一手门槛降级
 export const BAND_ABS = 0.05;
 export const COST = 0.0005;
 export const BUF_LO = [9.9, 10.0] as const;
@@ -135,7 +138,7 @@ export function calcOrders(
   total: number,
   marketValue: Record<Leg, number>,
   targets: Record<Exclude<Leg, 'PARK'>, number>,
-  mode: 'switch' | 'rebalance' | 'emergency',
+  mode: 'switch' | 'rebalance' | 'emergency' | 'deploy',
   wantedOverrides: { spx: number; bondExtra: number; park: number },
 ): { orders: Order[]; notes: string[]; wanted: Record<Leg, number>; traded: number } {
   const notes: string[] = [];
@@ -146,7 +149,8 @@ export function calcOrders(
   wanted.SPX = wantedOverrides.spx;
   wanted.BOND += wantedOverrides.bondExtra;
   wanted.PARK = wantedOverrides.park;
-  if (mode === 'switch') wanted.PARK += Math.max(portfolio.cash - 1000, 0);
+  // 买不完的零头进蓄水池（对齐 five_leg.py 步骤 ⑤：mode in deploy/switch 才做）
+  if (mode === 'switch' || mode === 'deploy') wanted.PARK += Math.max(portfolio.cash - 1000, 0);
 
   // ⑥ 下单：先卖后买，买按优先级、整手、现金约束（单边 5bp）
   const orders: Order[] = [];
@@ -180,7 +184,7 @@ export function calcOrders(
       notes.push(`${LEG_INFO[leg].name} 单手 ${Math.round(lotAmt)} 元 > 本腿缺口 ${Math.round(need)} 元，本月买不进（钱并入蓄水池或留现金）`);
     }
   }
-  if (mode === 'switch' && cashAvail > MIN_TRADE) {
+  if ((mode === 'switch' || mode === 'deploy') && cashAvail > MIN_TRADE) {
     notes.push(`剩余现金 ${Math.round(cashAvail)} 元不足一手短融（${Math.round(quotes.prices.PARK * LOT)} 元），留现金或做 1 天期国债逆回购`);
   }
 
@@ -251,6 +255,11 @@ export function buildDecision(
     notes.push(`溢价 ${(premium * 100).toFixed(1)}%：可买场内但限量；同时查 050025 / 161125 场外份额是否已恢复申购，恢复申购才走场外（溢价本身不是改买场外的理由）`);
   }
 
+  // ③ 缺口落点：短融 →（3/6 月后）国债，且**每一段都按一手金额降级**。
+  // 统一规则（用户约定）：钱要流向国债时，剩余金额不足一手国债 → 改停短融；
+  // 不足一手短融 → 留现金。这条规则对所有「钱流向国债」的分支生效（含满 6 个月续停国债）。
+  const bondLotAmt = quote.prices.BOND * LOT;
+  const parkLotAmt = quote.prices.PARK * LOT;
   let gap = spxTarget - values.marketValue.SPX - spxAllow;
   const wantedSPX = values.marketValue.SPX + spxAllow;
   if (gap < MIN_TRADE) gap = 0;
@@ -261,27 +270,43 @@ export function buildDecision(
     if (!gapSince) gapSince = reviewMonth;
     const waitMonths = monthDiff(gapSince, reviewMonth) ?? 0;
     if (waitMonths < TIER1) {
-      parkTarget = gap;
-      notes.push(`标普缺口 ${Math.round(gap)} 元先停短融（已停 ${waitMonths} 个月，满 ${TIER1} 个月转国债）`);
-    } else if (waitMonths < TIER2) {
+      if (gap >= parkLotAmt) {
+        parkTarget = gap;
+        notes.push(`标普缺口 ${Math.round(gap)} 元先停短融（已停 ${waitMonths} 个月，满 ${TIER1} 个月转国债）`);
+      } else {
+        notes.push(`标普缺口 ${Math.round(gap)} 元不足一手短融（${Math.round(parkLotAmt)} 元），这笔钱留现金、本月不买（下次注资再一并处理），停满 ${TIER1} 个月再评估`);
+      }
+    } else if (gap >= bondLotAmt) {
       bondExtra = gap;
-      notes.push(`标普缺口 ${Math.round(gap)} 元已停 ${waitMonths} 个月，本档可放十年国债 511260`);
-    } else {
+      notes.push(waitMonths >= TIER2
+        ? `标普缺口 ${Math.round(gap)} 元已停满 ${waitMonths} 个月，继续停十年国债 511260、不做二次替代，每年 12 月重评是否补回 15%`
+        : `标普缺口 ${Math.round(gap)} 元已停 ${waitMonths} 个月，本档可放十年国债 511260`);
+    } else if (gap >= parkLotAmt) {
       parkTarget = gap;
-      notes.push(`标普缺口已停满 ${waitMonths} 个月，不再二次替代，继续躺短融等溢价回落，每年 12 月重评是否补回 15%`);
+      notes.push(`标普缺口 ${Math.round(gap)} 元不足一手国债（${Math.round(bondLotAmt)} 元），改停短融 511360`);
+    } else {
+      notes.push(`标普缺口 ${Math.round(gap)} 元不足一手国债（${Math.round(bondLotAmt)} 元）、也不足一手短融（${Math.round(parkLotAmt)} 元），留现金`);
     }
   } else {
     gapSince = null;
   }
 
-  const deviations = (Object.keys(targets) as Array<keyof typeof targets>).map(
-    (leg) => Math.abs((values.currentWeights[leg] ?? 0) - targets[leg]),
-  );
-  const maxDeviation = Math.max(...deviations);
-
-  let mode: 'switch' | 'rebalance' | 'emergency' | null = null;
+  // ④ 本月动不动。建仓期（total < 10 万）与满仓期（≥ 10 万）是两套规则：
+  //   建仓期：按档位目标权重直接补齐，不设 5pp 权重带、**不计算偏离 pp**；
+  //   满仓期：季末 5pp 权重带 + 日更 10pp 非月末例外。
+  const deployPhase = values.total > 0 && values.total < MIN_TOTAL_FOR_DEPLOY;
+  let mode: 'switch' | 'rebalance' | 'emergency' | 'deploy' | null = null;
   if (!emergencyOnly && changedBand && !blocked) mode = 'switch';
-  if (mode === null && values.total > 0 && values.total >= MIN_TOTAL_FOR_REBALANCE) {
+  if (mode === null && deployPhase) {
+    mode = 'deploy';
+    notes.push(`建仓期（总市值 ${Math.round(values.total)} 元 < ${Math.round(MIN_TOTAL_FOR_DEPLOY / 10000)} 万）：按${BAND_NAMES[activeBand]}目标权重补齐各腿，不设 5pp 权重带、不计算偏离`);
+  } else if (mode === null && values.total > 0) {
+    // 满仓期才计算偏离（建仓期不计算 pp）
+    const maxDeviation = Math.max(
+      ...(Object.keys(targets) as Array<keyof typeof targets>).map(
+        (leg) => Math.abs((values.currentWeights[leg] ?? 0) - targets[leg]),
+      ),
+    );
     if (emergencyOnly) {
       if (maxDeviation >= 0.10) {
         mode = 'emergency';
@@ -295,8 +320,6 @@ export function buildDecision(
     } else {
       notes.push(`权重带未触发：最大偏离 ${(maxDeviation * 100).toFixed(1)}pp < 5pp`);
     }
-  } else if (mode === null && values.total > 0) {
-    notes.push(`总市值 ${Math.round(values.total)} 元 < 6 万，只认档位开关、不做 5pp 权重带`);
   }
   if (!emergencyOnly && mode === null && values.total > 0 && portfolio.cash >= MIN_TRADE && portfolio.cash / values.total >= 0.02) {
     notes.push('账户有未配置现金；监控不会自行按比例投入，请按分批建仓计划核对');
@@ -311,10 +334,15 @@ export function buildDecision(
     );
     orders = orderResult.orders;
     notes.push(...orderResult.notes);
-    // 对齐 five_leg.py:242：只要调仓金额不足 3,000（含 0），本次不执行、mode 降级
-    if (orderResult.traded < MIN_TRADE) {
+    // 对齐 five_leg.py:242：档位切换 / 权重带 / 偏离例外只要调仓金额不足 3,000（含 0）就不执行。
+    // 建仓期（deploy）不受 3,000 限制——建仓本来就是把有限的钱按目标权重一点点补进去，
+    // 否则小额补仓永远被挡，建仓期等于停摆。
+    if (mode !== 'deploy' && orderResult.traded < MIN_TRADE) {
       notes.push(`本次调仓金额 ${Math.round(orderResult.traded)} 元 < ${MIN_TRADE} 元，按最小交易额规则本月不做`);
       orders = [];
+      mode = null;
+    } else if (mode === 'deploy' && orders.length === 0) {
+      notes.push('建仓期：可投入金额摊到各腿都不足一手，本月不交易');
       mode = null;
     }
   }

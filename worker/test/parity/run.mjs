@@ -20,23 +20,26 @@ const LEGS = ['RED', 'A500', 'SPX', 'GOLD', 'BOND', 'PARK'];
 
 // ---------------------------------------------------------------- 场景
 
-function scenario({ positions, cash, band, lastSwitch, spxGapSince, pe, review, iopv, emergency = false, expect, expectMode, expectBand, expectPost = null }) {
+function scenario({ positions, cash, band, lastSwitch, spxGapSince, pe, review, iopv, emergency = false, expect, expectMode, expectBand, expectPost = null, expectNotes = [] }) {
   return {
     positions, cash, band, lastSwitch, spxGapSince, pe, review, iopv, emergency,
     expect: expect ?? null,        // null = 只比 JS 与 Python 一致性，不锚定期望
     expectMode: expectMode ?? null,
     expectBand: expectBand ?? null,
     expectPost: expectPost ?? null,
+    expectNotes,                   // 只对 JS 断言：缺口停放落点等规则体现在 notes 上
   };
 }
 
 const SCENARIOS = [
-  { name: 'S1 冷却挡住 N→S', ...scenario({
+  { name: 'S1 建仓期：档位被冷却挡住，仍按当前档补齐', ...scenario({
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
     band: 'N', lastSwitch: '2026-08', spxGapSince: null,
     pe: 13.4, review: '2026-11', iopv: 2.86,
-    expect: [], expectMode: null, expectBand: 'N',
+    expect: [['A500', '买入', 100], ['GOLD', '买入', 2600], ['RED', '买入', 12400], ['SPX', '买入', 1300]],
+    expectMode: 'deploy', expectBand: 'N',
     expectPost: { lastSwitch: '2026-08', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['冷却期 6 个月', '建仓期（总市值 82429 元 < 10 万）'],
   }) },
   { name: 'S2 S→B 切换', ...scenario({
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
@@ -46,13 +49,14 @@ const SCENARIOS = [
     expectMode: 'switch', expectBand: 'B',
     expectPost: { lastSwitch: '2026-11', lastRebalance: null, spxGapSince: null },
   }) },
-  { name: 'S3 季末权重带', ...scenario({
+  { name: 'S3 建仓期：季末不走权重带、直接按目标补齐', ...scenario({
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
     band: 'S', lastSwitch: '2026-01', spxGapSince: null,
     pe: 13.6, review: '2026-09', iopv: 2.86,
-    expect: [['A500', '卖出', 4700], ['RED', '买入', 12400], ['GOLD', '买入', 2600], ['SPX', '买入', 3200]],
-    expectMode: 'rebalance', expectBand: 'S',
-    expectPost: { lastSwitch: '2026-01', lastRebalance: '2026-09', spxGapSince: null },
+    expect: [['A500', '卖出', 4700], ['GOLD', '买入', 2600], ['RED', '买入', 12400], ['SPX', '买入', 3200]],
+    expectMode: 'deploy', expectBand: 'S',
+    expectPost: { lastSwitch: '2026-01', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['建仓期（总市值 82429 元 < 10 万）'],
   }) },
   { name: 'S4 溢价 3% 限量', ...scenario({
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
@@ -78,52 +82,89 @@ const SCENARIOS = [
     expectMode: 'emergency', expectBand: 'B',
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: null },
   }) },
-  // S7–S9：标普缺口停放分支（溢价 10%：0–3 月短融 / 3–6 月国债 / 满 6 月继续短融）
+  // S7–S9：标普缺口停放分支（溢价 10%：0–3 月短融 / 满 3 月转国债 / 满 6 月继续国债）
+  // 注：「钱最终买到哪个标的」会被季末权重带的目标金额叠加掩盖（常见 diff 不足一手），
+  //     所以落点规则用 notes 断言（expectNotes），orders 只做 JS↔Python 一致性。
   { name: 'S7 缺口停 1 月→短融', ...scenario({
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-11',
     pe: 9.7, review: '2026-12', iopv: 2.36,
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: '2026-11' },
+    expectNotes: ['标普缺口 52878 元先停短融（已停 1 个月，满 3 个月转国债）'],
   }) },
   { name: 'S8 缺口停 4 月→国债', ...scenario({
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-08',
     pe: 9.7, review: '2026-12', iopv: 2.36,
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: '2026-08' },
+    expectNotes: ['标普缺口 52878 元已停 4 个月，本档可放十年国债 511260'],
   }) },
-  { name: 'S9 缺口停满 7 月→继续短融', ...scenario({
+  { name: 'S9 缺口停满 7 月→继续国债（不二次替代）', ...scenario({
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-05',
     pe: 9.7, review: '2026-12', iopv: 2.36,
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: '2026-05' },
+    expectNotes: ['已停满 7 个月，继续停十年国债 511260、不做二次替代'],
   }) },
-  // S10：权重带触发但成交额 < 3000（0 < traded < MIN_TRADE）→ 双引擎都应降级为无单 + note
-  { name: 'S10 权重带触发但成交额极小', ...scenario({
+  // S10：建仓期金额摊到各腿都不足一手 → 不出单、mode 归 null
+  { name: 'S10 建仓期：可投入金额摊不开', ...scenario({
     // BOND 超配约 5.2%，其他腿缺口合计 < 3000 元
     positions: [15112, 5656, 3462, 2031, 92, 0], cash: 0,
     band: 'N', lastSwitch: '2026-06', spxGapSince: null,
     pe: 11.5, review: '2026-12', iopv: 2.6,
     expect: [], expectMode: null, expectBand: 'N',
     expectPost: { lastSwitch: '2026-06', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['建仓期：可投入金额摊到各腿都不足一手，本月不交易'],
   }) },
-  // S11：极小持仓档位切换，各腿都不足一手 → traded=0 → 双引擎都应降级为无单 + note
-  { name: 'S11 极小持仓切换不足一手', ...scenario({
+  // S11：极小持仓档位切换，各腿都不足一手 → traded=0 → 必须降级为无单，
+  //      否则空单的 switch 会误写 lastSwitch、白占 6 个月冷却。
+  { name: 'S11 极小持仓切换不足一手（防空单误记切换）', ...scenario({
     positions: [100, 50, 100, 0, 0, 0], cash: 0,
     band: 'S', lastSwitch: null, spxGapSince: null,
     pe: 9.5, review: '2026-11', iopv: 2.86,
     expect: [], expectMode: null, expectBand: 'B',
     expectPost: { lastSwitch: null, lastRebalance: null, spxGapSince: null },
+    expectNotes: ['按最小交易额规则本月不做'],
+  }) },
+  // S12–S14：缺口停放的「一手金额降级链」（用户约定：钱要流向国债时，
+  //   不足一手国债 → 改停短融；不足一手短融 → 留现金）
+  { name: 'S12 缺口不足一手国债 → 改停短融', ...scenario({
+    positions: [100, 0, 6900, 100, 100, 0], cash: 167700,
+    band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-08',
+    pe: 9.7, review: '2026-12', iopv: 2.36,
+    expectNotes: ['标普缺口 12059 元不足一手国债（13476 元），改停短融 511360'],
+  }) },
+  { name: 'S13 缺口不足一手短融 → 留现金', ...scenario({
+    positions: [100, 0, 6200, 100, 100, 0], cash: 100000,
+    band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-08',
+    pe: 9.7, review: '2026-12', iopv: 2.36,
+    expectNotes: ['标普缺口 3451 元不足一手国债（13476 元）、也不足一手短融（11434 元），留现金'],
+  }) },
+  { name: 'S14 缺口达一手国债 → 放国债', ...scenario({
+    positions: [100, 0, 6000, 100, 100, 0], cash: 170000,
+    band: 'B', lastSwitch: '2026-06', spxGapSince: '2026-08',
+    pe: 9.7, review: '2026-12', iopv: 2.36,
+    expectNotes: ['标普缺口 14393 元已停 4 个月，本档可放十年国债 511260'],
+  }) },
+  // S15：满仓期、非季末 → 即使偏离很大也不做权重带（只有日更 10pp 例外能提前动）
+  { name: 'S15 满仓期非季末：偏离大也不调仓', ...scenario({
+    positions: [57600, 37700, 15400, 13500, 600, 300], cash: 0,
+    band: 'B', lastSwitch: '2026-06', spxGapSince: null,
+    pe: 11.8, review: '2026-11', iopv: 2.86,
+    expect: [], expectMode: null, expectBand: 'B',
+    expectPost: { lastSwitch: '2026-06', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['非季度末（2026-11），5pp 权重带本月不检查'],
   }) },
 ];
 
 // ---------------------------------------------------------------- 连续性链（P0-4 缺口计时）
 
-// 同一条链连跑 4 个月：2026-12 缺口出现 → 2027-03 已停 3 月转国债 → 2027-06 满 6 月回短融 →
-// 2027-09 溢价回落缺口被直接买掉（gapSince 自动清空）→ 2027-12 溢价回升重新计时。
+// 同一条链连跑 5 个月：2026-12 缺口出现 → 2027-03 已停 3 月转国债 → 2027-06 满 6 月继续国债
+// （不做二次替代，不再挪回短融）→ 2027-09 溢价回落缺口被直接买掉（gapSince 自动清空）→ 2027-12 溢价回升重新计时。
 const CHAIN_STEPS = [
   { review: '2026-12', iopv: 2.36, expectGapSince: '2026-12', park: true, bondGap: false },
   { review: '2027-03', iopv: 2.36, expectGapSince: '2026-12', park: false, bondGap: true },
-  { review: '2027-06', iopv: 2.36, expectGapSince: '2026-12', park: true, bondGap: false },
+  { review: '2027-06', iopv: 2.36, expectGapSince: '2026-12', park: false, bondGap: true },
   { review: '2027-09', iopv: 2.60, expectGapSince: null, park: false, bondGap: false },
   { review: '2027-12', iopv: 2.36, expectGapSince: '2027-12', park: true, bondGap: false },
 ];
@@ -201,13 +242,17 @@ async function main() {
   const { buildDecision } = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
 
   let failed = 0;
-  const compare = (name, jsOut, pyOut, expected) => {
+  const compare = (name, jsOut, pyOut, expected, noteCheck = null) => {
     const problems = [];
     if (JSON.stringify(jsOut) !== JSON.stringify(pyOut)) {
       problems.push(`JS≠Python\n      js: ${JSON.stringify(jsOut)}\n      py: ${JSON.stringify(pyOut)}`);
     }
     if (expected && JSON.stringify(jsOut) !== JSON.stringify(expected)) {
       problems.push(`JS≠期望\n      js: ${JSON.stringify(jsOut)}\n   期望: ${JSON.stringify(expected)}`);
+    }
+    if (noteCheck && noteCheck.wants.length) {
+      const missing = noteCheck.wants.filter((want) => !noteCheck.notes.some((note) => note.includes(want)));
+      if (missing.length) problems.push(`notes 缺规则说明: ${missing.join(' | ')}\n    实际: ${JSON.stringify(noteCheck.notes)}`);
     }
     const ok = problems.length === 0;
     if (!ok) failed += 1;
@@ -234,7 +279,7 @@ async function main() {
       orders: normOrders(sc.expect.map(([l, s, n]) => ({ leg: l, side: s, shares: n }))),
       post: sc.expectPost,
     } : null;
-    compare(sc.name, jsOut, pyOut, expected);
+    compare(sc.name, jsOut, pyOut, expected, { notes: js.result.notes, wants: sc.expectNotes ?? [] });
   }
 
   // ── 连续性链：post 逐月回写，JS 与 Python 全程一致

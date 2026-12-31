@@ -60,7 +60,7 @@ function renderLatest(latest) {
 
   const bandClass = latest.activeBand ? `band-${latest.activeBand}` : '';
   const premiumText = latest.premium == null ? '无法判断' : (latest.premium * 100).toFixed(2) + '%';
-  const modeText = { switch: '档位切换', rebalance: '季末权重带', emergency: '非月末偏离预警' }[latest.mode] || '无';
+  const modeText = { switch: '档位切换', rebalance: '季末权重带', emergency: '非月末偏离预警', deploy: '建仓期补齐' }[latest.mode] || '无';
   stats.innerHTML = [
     { k: '沪深300 PE-TTM', v: fmtNum(latest.pe), sub: `数据日期 ${latest.peDate ?? '—'}` },
     { k: '执行档位', v: `<span class="${bandClass}">${esc(latest.bandName)}</span>`, sub: latest.bandReason },

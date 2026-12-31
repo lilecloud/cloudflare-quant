@@ -17,7 +17,7 @@ import {
   renderFiveEtfEmail, renderNoticeEmail,
   // 纯决策层常量与函数
   DEFAULT_PORTFOLIO, BAND_NAMES, TARGETS, LEG_ORDER, LEG_INFO,
-  MIN_TOTAL_FOR_REBALANCE, PREM_BUY, PREM_LIMIT, LOT, PENDING_ALERT_MONTHS, COOLDOWN_MONTHS,
+  MIN_TOTAL_FOR_DEPLOY, PREM_BUY, PREM_LIMIT, LOT, PENDING_ALERT_MONTHS, COOLDOWN_MONTHS,
   BUF_LO, BUF_HI,
   buildDecision, classifyPE, calcOrders, formatEmail,
   type Band, type FiveEtfPortfolio, type FiveEtfResult, type Order,
@@ -39,6 +39,19 @@ export interface FiveEtfEnv extends NotifyEnv {
 }
 
 const OUTBOX = { pending: MAIL_PENDING, sent: MAIL_SENT };
+
+/**
+ * 挂起的切换建议是否已作废：按数值判档已回到当前执行档，**且不在临界缓冲带**。
+ * 缓冲带（9.90–10.00 / 13.00–13.10）按手册是「本月不动作，等下月再看」，不是「建议作废」。
+ * 月检与日更两条路径必须共用这一判据：早先月检只看 changedBand，PE 落在 13.0–13.1 时
+ * 会把它当成「候选档回到当前档」而清空挂起建议，与此同日更路径的缓冲带守卫互相矛盾，
+ * 结果是 PE 在临界带反复时挂起建议被反复作废重建、「已挂 N 个月」永远攒不到 3 个月。
+ */
+function suggestionVoided(pe: number, activeBand: Band | null): boolean {
+  if (!activeBand) return false;
+  const inBuffer = (pe >= BUF_LO[0] && pe <= BUF_LO[1]) || (pe >= BUF_HI[0] && pe <= BUF_HI[1]);
+  return !inBuffer && classifyPE(pe, activeBand).band === activeBand;
+}
 
 function peDateOf(item: PEItem): string {
   return /^\d{8}$/.test(item.d)
@@ -218,9 +231,9 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     latestPortfolio.spxGapSince = decision.post.spxGapSince;
     await writePortfolio(kv, latestPortfolio);
 
-    // N1②：候选档回到当前档（PE 反转、建议作废）→ 清空挂起状态，
-    // 否则挂起建议残留会让「挂 ≥3 个月恢复预警」在错误场景触发、并给出过时文案。
-    if (!decision.changedBand && runtime.pendingBand) {
+    // N1②：候选档回到当前档（PE 反转、建议真正作废）→ 清空挂起状态。
+    // 缓冲带不算作废，判据与日更路径共用 suggestionVoided()。
+    if (runtime.pendingBand && suggestionVoided(monthlyPE.p, portfolio.activeBand)) {
       runtime.pendingBand = null;
       runtime.pendingSince = null;
     }
@@ -270,16 +283,11 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
 
     // N1②（日更兜底）：PE 反转、按数值判档已回到当前档且不在缓冲带 → 挂起的切换建议作废。
     // 月检要到下月 PE 出现才审核上月，期间的日常运行靠这里及时清空，避免残留建议
-    // 在「挂 ≥3 个月」后恢复偏离预警时给出已经过时的文案。
-    if (runtime.pendingBand) {
-      const live = classifyPE(latestPE.p, portfolio.activeBand);
-      const inBuffer = (latestPE.p >= BUF_LO[0] && latestPE.p <= BUF_LO[1]) ||
-        (latestPE.p >= BUF_HI[0] && latestPE.p <= BUF_HI[1]);
-      if (!inBuffer && live.band === portfolio.activeBand) {
-        runtime.pendingBand = null;
-        runtime.pendingSince = null;
-        await writeState(kv, runtime);
-      }
+    // 在「挂 ≥3 个月」后恢复偏离预警时给出已经过时的文案。判据与月检共用 suggestionVoided()。
+    if (runtime.pendingBand && suggestionVoided(latestPE.p, portfolio.activeBand)) {
+      runtime.pendingBand = null;
+      runtime.pendingSince = null;
+      await writeState(kv, runtime);
     }
 
     const pendingMonths = runtime.pendingSince ? monthDiff(runtime.pendingSince, currentMonth) : null;
@@ -289,7 +297,7 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
       const deviated = Object.keys(emergency.result.targetWeights).filter((leg) =>
         Math.abs((emergency.result.currentWeights[leg as Leg] ?? 0) - (emergency.result.targetWeights[leg as Leg] ?? 0)) >= 0.10,
       );
-      if (emergency.result.totalValue >= MIN_TOTAL_FOR_REBALANCE && deviated.length > 0 && emergency.result.mode) {
+      if (emergency.result.totalValue >= MIN_TOTAL_FOR_DEPLOY && deviated.length > 0 && emergency.result.mode === 'emergency') {
         result = emergency.result;
         if (pendingStale) {
           result.notes.push(
@@ -346,7 +354,7 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
             lines: [
               `513500 场内溢价 ${premPct}%（相对 IOPV）`,
               `标普腿缺口约 ¥${gapAmount.toLocaleString('en-US')}`,
-              '缺口资金停放规则：等待 0–3 个月躺短融 511360，3–6 个月可转十年国债 511260，满 6 个月继续短融等溢价回落。',
+              '缺口资金停放规则：0–3 个月停短融 511360；满 3 个月转十年国债 511260 并一直停着（不做二次替代，每年 12 月重评）；每段都按一手金额降级——不足一手国债改停短融，不足一手短融则留现金。',
             ],
             peDate: result.peDate, quoteDate: quote.asOf,
           }));

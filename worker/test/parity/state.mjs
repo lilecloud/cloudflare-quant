@@ -153,6 +153,9 @@ async function main() {
     positions: { RED: 8300, A500: 4700, SPX: 100, GOLD: 100, BOND: 100, PARK: 100 },
     cash: 40000, activeBand: 'S', lastSwitch: null, lastRebalance: null, spxGapSince: null,
   };
+  // 满仓期持仓（总市值 ≥ 10 万）：只有满仓期才有 5pp 权重带与非月末 10pp 偏离预警，
+  // 建仓期一律走 deploy 补齐，所以涉及偏离预警/冷却的用例必须用这个。
+  const fullPortfolio = { ...realPortfolio, cash: 200000 };
 
   installFetch(today, 13.34);
 
@@ -230,12 +233,13 @@ async function main() {
   // ── 4c. 下月 PE 反向：P0-4 记下的 lastSwitch 让 6 个月冷却真正生效
   // candidateReview = prevMonth（当月 PE 已出现，prevMonth 可完成审核），
   // lastSwitch = prevMonth（模拟上月刚切过档）→ cooldown=0 < 6 → 挡住。
+  // 用满仓期持仓：建仓期即使被挡住也会按当前档 deploy 补齐，测不到「无单」。
   await wipe();
   globalThis.__peHistory = [
     { d: `${prevMonth.replace('-', '')}30`, p: 9.5 },
     { d: yesterday.replace(/-/g, ''), p: 13.08 },
   ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S', lastSwitch: prevMonth }));
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S', lastSwitch: prevMonth }));
   await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
   await runFiveEtf(env);
   {
@@ -246,6 +250,36 @@ async function main() {
     check('冷却期原因写进 notes', latest.notes.some((n) => n.includes('冷却期')), JSON.stringify(latest.notes));
     check('lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
     check('被挡住的切换不设 pendingBand', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+  }
+
+  // ── 4j. 建仓期：档位被冷却挡住 → 不改档位，但仍按当前档 deploy 补齐（不写 lastSwitch）
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${prevMonth.replace('-', '')}30`, p: 9.5 },
+    { d: yesterday.replace(/-/g, ''), p: 13.08 },
+  ];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S', lastSwitch: prevMonth }));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
+  await runFiveEtf(env);
+  {
+    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    check('建仓期：冷却挡住档位后仍按当前档 deploy 补齐', lastReview.mode === 'deploy' && lastReview.orders.length > 0, JSON.stringify(lastReview?.mode));
+    check('建仓期 deploy 不动档位', lastReview.activeBand === 'S', JSON.stringify(lastReview?.activeBand));
+    check('建仓期 deploy 不写 lastSwitch', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+  }
+
+  // ── 4k. 建仓期不计算偏离 pp：即使单腿偏离 ≥10pp 也不发非月末偏离预警，只给补齐清单
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
+  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth }));
+  await runFiveEtf(env);
+  {
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    check('建仓期不发非月末偏离预警', !sentSubjects().some((s) => s.includes('非月末单腿偏离')), JSON.stringify(sentSubjects()));
+    check('建仓期仍给补齐清单', latest.mode === 'deploy' && latest.orders.length > 0, JSON.stringify(latest.mode));
+    check('建仓期 notes 不出现「偏离 X.Xpp」这类 pp 计算', !latest.notes.some((n) => /偏离 \d+(\.\d+)?pp/.test(n)), JSON.stringify(latest.notes));
   }
 
   // ── 4d. P1-13：建议没确认 → 不占冷却，月检继续重提，并提示挂了多久
@@ -286,9 +320,10 @@ async function main() {
   }
 
   // ── 4f. P1-13 配套：建议挂 ≥3 个月未确认 → 恢复非月末偏离预警
+  // 满仓期专用：建仓期一律 deploy 补齐、不做偏离预警，测不到这条。
   await wipe();
   globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
-  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
+  await kv.put('five_etf:portfolio', JSON.stringify(fullPortfolio));
   await kv.put('five_etf:state', JSON.stringify({
     lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -3),
   }));
@@ -314,7 +349,7 @@ async function main() {
       { d: `${m3.replace('-', '')}30`, p: 9.5 },
       { d: yesterday.replace(/-/g, ''), p: 9.5 },
     ];
-    await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+    await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
     await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(m0, -1) }));
     for (let i = 0; i < 4; i++) await runFiveEtf(env);
     const state = JSON.parse(await kv.get('five_etf:state'));
@@ -361,6 +396,35 @@ async function main() {
     const state = JSON.parse(await kv.get('five_etf:state'));
     check('N1② 月检：候选回到当前档后清空挂起建议', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
     check('N1② 月检：pendingSince 一并清空', (state.pendingSince ?? null) === null, JSON.stringify(state.pendingSince));
+  }
+
+  // ── 4l. P1-1：PE 落在临界缓冲带（13.00–13.10）→ 建议只是「本月不动作」，不是作废。
+  //        月检与日更两条路径都必须保留挂起建议，否则「已挂 3 个月」永远攒不起来。
+  await wipe();
+  globalThis.__peHistory = [
+    { d: `${prevMonth.replace('-', '')}30`, p: 13.05 },
+    { d: yesterday.replace(/-/g, ''), p: 13.05 },
+  ];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N' }));
+  await kv.put('five_etf:state', JSON.stringify({
+    lastReviewMonth: lastReviewSeed, pendingBand: 'S', pendingSince: shiftMonth(currentMonth, -2),
+  }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('P1-1 月检：缓冲带内不清空挂起建议', state.pendingBand === 'S', JSON.stringify(state.pendingBand));
+    check('P1-1 月检：缓冲带内保留挂起起点', state.pendingSince === shiftMonth(currentMonth, -2), JSON.stringify(state.pendingSince));
+  }
+  await wipe();
+  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 13.05 }];
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N' }));
+  await kv.put('five_etf:state', JSON.stringify({
+    lastReviewMonth: currentMonth, pendingBand: 'S', pendingSince: shiftMonth(currentMonth, -2),
+  }));
+  await runFiveEtf(env);
+  {
+    const state = JSON.parse(await kv.get('five_etf:state'));
+    check('P1-1 日更：缓冲带内不清空挂起建议', state.pendingBand === 'S', JSON.stringify(state.pendingBand));
   }
 
   // ── 5. 数据故障只报一次 + 恢复通知
