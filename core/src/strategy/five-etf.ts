@@ -64,7 +64,6 @@ export const MIN_TOTAL_FOR_DEPLOY = 100000;
 export const COOLDOWN_MONTHS = 6;
 // 切换建议挂起超过这个月数仍未确认，就恢复非月末偏离预警（避免用户漏执行后长期没有任何提醒）。
 // 只影响预警抑制，不参与档位/冷却判定，故不影响与 five_leg.py 的对拍口径。
-export const PENDING_ALERT_MONTHS = 3;
 export const PREM_BUY = 0.02;
 export const PREM_LIMIT = 0.04;
 export const TIER1 = 3; // 标普缺口 0–3 月停短融

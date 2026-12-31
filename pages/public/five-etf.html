@@ -39,7 +39,8 @@ h1{font-size:1.4rem;font-weight:700;letter-spacing:-.01em;background:var(--grad)
 .band-B{color:#22c55e}.band-N{color:#eab308}.band-S{color:#ef4444}
 
 table{width:100%;border-collapse:collapse;font-size:.84rem;font-variant-numeric:tabular-nums}
-th{text-align:left;color:var(--dim);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--border);font-size:.76rem}
+th{text-align:left;color:var(--dim);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--border);font-size:.76rem;white-space:nowrap}
+td.num-r{white-space:nowrap}
 td{padding:8px 10px;border-bottom:1px solid rgba(28,39,54,.7);color:var(--text2)}
 td:first-child,th:first-child{padding-left:0}
 .tbl-wrap{overflow-x:auto}
@@ -55,7 +56,38 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
 .btn.primary{background:var(--grad);color:#04121a;border:none;font-weight:700}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .hint{color:var(--dim);font-size:.78rem;margin-top:6px;line-height:1.5}
-@media(max-width:720px){.stat-grid{grid-template-columns:1fr 1fr}}
+
+/* 配置卡：查看态 / 编辑态 / 二次确认 */
+.card-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.card-head .card-title{margin-bottom:0}
+.btn-sm{padding:6px 15px;border-radius:8px;font-size:.82rem}
+.num-r{text-align:right}
+#portfolio-view-meta{font-size:.84rem;color:var(--text2);line-height:1.9}
+#portfolio-view-meta .k{color:var(--dim)}
+.meta-row{display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+.meta-row .k{margin-right:5px}
+.tag{display:inline-block;padding:2px 9px;border-radius:7px;font-size:.78rem;font-weight:700;border:1px solid var(--border2)}
+.tag.B{color:#22c55e;border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.08)}
+.tag.N{color:#eab308;border-color:rgba(234,179,8,.4);background:rgba(234,179,8,.08)}
+.tag.S{color:#ef4444;border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08)}
+.tag.none{color:var(--dim)}
+.mask{position:fixed;inset:0;background:rgba(3,7,12,.74);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50}
+.mask[hidden]{display:none}
+.modal{width:100%;max-width:540px;background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--border2);border-radius:14px;padding:20px;max-height:88vh;overflow:auto}
+.modal-title{font-size:1rem;font-weight:700;margin-bottom:12px}
+.confirm-body{font-size:.86rem;color:var(--text2);line-height:1.7}
+.diff{width:100%;border-collapse:collapse;font-size:.82rem;margin:10px 0}
+.diff th{font-size:.74rem}
+.diff td{padding:6px 8px;border-bottom:1px solid rgba(28,39,54,.7)}
+.diff .old{color:var(--dim)}
+.diff .new{color:var(--accent);font-weight:700}
+.diff .up{color:var(--green)}
+.diff .down{color:var(--red)}
+.warn{padding:10px 12px;border-radius:9px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.32);color:#fca5a5;margin-top:12px;font-size:.82rem;line-height:1.65}
+.warn strong{color:#fecaca}
+.adj-buy{color:#ef4444;font-weight:700}.adj-sell{color:#22c55e;font-weight:700}
+.plan-head{font-size:.95rem;font-weight:700;margin-bottom:10px;line-height:1.6}
+@media(max-width:720px){.stat-grid{grid-template-columns:1fr 1fr}#portfolio-form>div:first-child{grid-template-columns:1fr!important}.hide-sm{display:none}th,td{padding:8px 6px;font-size:.78rem}}
 </style>
 </head>
 <body>
@@ -71,22 +103,22 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
   <div class="error" id="error"></div>
 
   <div class="card" id="card-latest">
-    <div class="card-title">最新状态</div>
+    <div class="card-title">本月执行清单</div>
     <div class="muted" id="latest-meta"></div>
     <div class="stat-grid" id="stats" style="margin-top:12px"></div>
+    <div class="plan-head" id="plan-head"></div>
     <div id="latest-notes"></div>
     <div class="tbl-wrap" style="margin-top:14px">
       <table>
-        <thead><tr><th>标的</th><th>代码</th><th>当前权重</th><th>目标权重</th></tr></thead>
-        <tbody id="weights-tbody"></tbody>
+        <thead><tr>
+          <th>腿</th><th class="num-r hide-sm">代码</th><th class="num-r">现状</th><th class="num-r">目标</th>
+          <th class="num-r">现在</th><th class="num-r">调整</th><th class="num-r">调整后</th>
+          <th class="num-r hide-sm">参考价</th><th class="num-r hide-sm">金额(元)</th>
+        </tr></thead>
+        <tbody id="plan-tbody"></tbody>
       </table>
     </div>
-    <div class="tbl-wrap" style="margin-top:14px" id="orders-wrap" hidden>
-      <table>
-        <thead><tr><th>方向</th><th>标的</th><th>份额</th><th>参考价</th><th>约金额(元)</th></tr></thead>
-        <tbody id="orders-tbody"></tbody>
-      </table>
-    </div>
+    <div class="hint">档位由策略按沪深 300 PE 自动判定，每月末月检更新；你只在券商成交后回来更新「我的持仓」里的实际份额。</div>
   </div>
 
   <div class="card" id="card-last-review">
@@ -102,9 +134,26 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
   </div>
 
   <div class="card">
-    <div class="card-title">持仓与档位配置</div>
-    <div class="muted">录入券商实际持仓和当前执行档位；每月实际成交后更新。仅用于提示，不会自动下单。</div>
-    <form id="portfolio-form" style="max-width:640px">
+    <div class="card-head">
+      <div class="card-title">我的持仓</div>
+      <button type="button" class="btn btn-sm" id="btn-edit">编辑</button>
+    </div>
+    <div class="muted">成交后只需回来更新各标的实际份额；档位与切换月份由策略维护，不用手填。仅用于提示，不会自动下单。</div>
+
+    <!-- 查看态（默认） -->
+    <div id="portfolio-view">
+      <div class="tbl-wrap" style="margin-top:14px">
+        <table>
+          <thead><tr><th>腿</th><th class="num-r hide-sm">代码</th><th class="num-r">份额</th><th class="num-r">市值(元)</th><th class="num-r">占比</th></tr></thead>
+          <tbody id="portfolio-view-tbody"></tbody>
+        </table>
+      </div>
+      <div id="portfolio-view-meta" style="margin-top:10px"></div>
+      <div class="hint" id="save-hint"></div>
+    </div>
+
+    <!-- 编辑态 -->
+    <form id="portfolio-form" hidden style="max-width:640px">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px">
         <div><label>红利ETF 515180 份额</label><input type="number" min="0" step="1" id="pos-RED"></div>
         <div><label>A500ETF 563360 份额</label><input type="number" min="0" step="1" id="pos-A500"></div>
@@ -113,22 +162,10 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
         <div><label>十年国债ETF 511260 份额</label><input type="number" min="0" step="1" id="pos-BOND"></div>
         <div><label>短融ETF 511360 份额</label><input type="number" min="0" step="1" id="pos-PARK"></div>
       </div>
-      <div><label>账户现金（元）</label><input type="number" min="0" step="0.01" id="cash"></div>
-      <div><label>当前执行档位</label>
-        <select id="band">
-          <option value="">未初始化（PE 在缓冲区时系统不会代判）</option>
-          <option value="B">买入档（PE &lt; 10）</option>
-          <option value="N">中性档（10–13）</option>
-          <option value="S">卖出档（PE &gt; 13）</option>
-        </select>
-      </div>
-      <div><label>最近一次档位切换月份（引擎维护，只读；点「确认已按建议成交」或改档位时写入）</label><input type="text" id="last-switch" placeholder="" readonly></div>
-      <div><label>最近一次季末再平衡月份（引擎维护，只读）</label><input type="text" id="last-rebalance" placeholder="" readonly></div>
-      <div><label>标普缺口起始月份（引擎自动维护，只读）</label><input type="text" id="spx-gap-since" placeholder="" readonly></div>
+      <div><label>账户现金（元；停在短融的算在 511360 份额里，这里通常填 0）</label><input type="number" min="0" step="0.01" id="cash"></div>
       <div class="actions">
-        <button type="submit" class="btn primary" id="btn-save">保存配置</button>
-        <button type="button" class="btn" id="btn-confirm" hidden>✅ 确认已按建议成交</button>
-        <span class="hint" id="save-hint"></span>
+        <button type="submit" class="btn primary" id="btn-save">保存</button>
+        <button type="button" class="btn" id="btn-cancel">取消</button>
       </div>
     </form>
   </div>
@@ -140,6 +177,17 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
         <thead><tr><th>月份</th><th>PE 日期</th><th>PE</th><th>执行档位</th><th>动作</th><th>建议笔数</th></tr></thead>
         <tbody id="history-tbody"></tbody>
       </table>
+    </div>
+  </div>
+</div>
+
+<div class="mask" id="confirm-mask" hidden>
+  <div class="modal">
+    <div class="modal-title" id="confirm-title">确认保存</div>
+    <div class="confirm-body" id="confirm-body"></div>
+    <div class="actions">
+      <button type="button" class="btn" id="btn-confirm-cancel">再想想</button>
+      <button type="button" class="btn primary" id="btn-confirm-ok">确认</button>
     </div>
   </div>
 </div>

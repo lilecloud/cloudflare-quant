@@ -1,8 +1,7 @@
 // 五腿状态机 e2e（miniflare 内存 KV + fetch/PE/邮件桩），对应评审 P0-2 / P0-3 / P1-4 / P2-7 验收项：
 // 1. 首次运行自动初始化档位 + 初始化邮件，持仓未录前 status=needs_setup
-// 2. pendingBand 待确认期间不发非月末偏离预警
-// 3. 用户改档位后 pendingBand 自愈清空
-// 4. 月检 switch：写 lastReview + pendingBand/pendingSince + 月检邮件（但不写 lastSwitch）
+// 2. 月检自动判定档位并落库 activeBand + lastSwitch（v3.15 起不再有 pendingBand 待确认）
+// 3. 冷却挡住反向切换时档位与 lastSwitch 都不动
 // 5. 同一数据故障连跑 3 次只发 1 封；恢复后发 1 封“已恢复”
 // 6. P1-13：未确认的切换不占冷却，下月继续重提；挂起月数写进 notes
 // 7. P1-14：日更缺口出现即置 spxGapSince、缺口补上即清空；日更不碰 lastSwitch
@@ -171,67 +170,31 @@ async function main() {
     check('P2-7 持仓未录前 needs_setup', latest.status === 'needs_setup', JSON.stringify(latest.status));
   }
 
-  // ── 2. pendingBand 待确认期间抑制偏离预警
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
-  await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
-  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: prevMonth }));
-  await runFiveEtf(env);
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('P0-2 pendingBand 期间无偏离预警邮件', !sentSubjects().some((s) => s.includes('非月末单腿偏离')));
-    check('P0-2 pendingBand 未被误清（档位未变）', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
-  }
-
-  // ── 3. 用户确认后自愈
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
-  const confirmedPortfolio = { ...realPortfolio, activeBand: 'B' };
-  await kv.put('five_etf:portfolio', JSON.stringify(confirmedPortfolio));
-  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: prevMonth }));
-  await runFiveEtf(env);
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('P0-2 用户确认后 pendingBand 自愈清空', state.pendingBand === null, JSON.stringify(state.pendingBand));
-  }
-
-  // ── 4. 月检 switch：lastReview + pendingBand/pendingSince + 邮件 + P0-4 状态回写
+  // ── 2. v3.15：档位自动判定 —— 月检直接落库 activeBand + lastSwitch，不再有 pendingBand
   await wipe();
   globalThis.__peHistory = [
     { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
-    { d: yesterday.replace(/-/g, ''), p: 13.08 },
+    { d: yesterday.replace(/-/g, ''), p: 12.5 },
   ];
-  // 挂起建议是满仓期语义（建仓期换档直接按目标补齐，无需等确认），必须用 fullPortfolio
-  const neutralPortfolio = { ...fullPortfolio, activeBand: 'N' };
-  await kv.put('five_etf:portfolio', JSON.stringify(neutralPortfolio));
+  // 满仓期：建仓期换档走 deploy 补齐路径，这里测的是月检写档位本身
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N', lastSwitch: null }));
   await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
   await runFiveEtf(env);
   {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
-    check('P1-4 月检清单写入 lastReview', lastReview && lastReview.reviewMonth === prevMonth, lastReview ? lastReview.reviewMonth : 'null');
-    check('P0-2 切换进入 pendingBand(S)', state.pendingBand === 'S' && state.pendingSince === prevMonth, JSON.stringify(state));
-    check('P1-13 月检不写 lastSwitch（建议≠成交）', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
-    check('P0-4 缺口出现自动置 spxGapSince', portfolio.spxGapSince === prevMonth, JSON.stringify(portfolio.spxGapSince));
-    check('P0-4 不覆盖用户档位（activeBand 仍 N）', portfolio.activeBand === 'N', JSON.stringify(portfolio.activeBand));
-    check('月检邮件已发', sentSubjects().some((s) => s.includes(`${prevMonth} 月检`)));
-    check('月检清单有下单', Array.isArray(lastReview?.orders) && lastReview.orders.length > 0);
-  }
-
-  // ── 4b. 确认流程：用户把 activeBand 改成建议档位 → 自愈清空 pendingBand
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
-  const confirmed = { ...realPortfolio, activeBand: 'S', lastSwitch: prevMonth, spxGapSince: prevMonth };
-  await kv.put('five_etf:portfolio', JSON.stringify(confirmed));
-  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'S', pendingSince: prevMonth }));
-  await runFiveEtf(env);
-  {
+    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
     const state = JSON.parse(await kv.get('five_etf:state'));
-    check('确认后 pendingBand 自愈清空', state.pendingBand === null, JSON.stringify(state.pendingBand));
+    check('P1-4 月检清单写入 lastReview', lastReview && lastReview.reviewMonth === prevMonth, lastReview ? lastReview.reviewMonth : 'null');
+    check('P1-4 月检清单有下单', Array.isArray(lastReview?.orders) && lastReview.orders.length > 0);
+    check('v3.15 月检出切换清单', lastReview.mode === 'switch', JSON.stringify(lastReview?.mode));
+    check('v3.15 月检自动写 activeBand=S', portfolio.activeBand === 'S', JSON.stringify(portfolio.activeBand));
+    check('v3.15 月检自动记 lastSwitch=建议月', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+    check('v3.15 不再产生 pendingBand', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+    check('P0-4 缺口出现自动置 spxGapSince', portfolio.spxGapSince === prevMonth, JSON.stringify(portfolio.spxGapSince));
+    check('月检邮件已发', sentSubjects().some((s) => s.includes(`${prevMonth} 月检`)));
   }
 
-  // ── 4c. 下月 PE 反向：P0-4 记下的 lastSwitch 让 6 个月冷却真正生效
+  // ── 3. 冷却：自动落库的 lastSwitch 生效，反向切换被挡且 activeBand 不动
   // candidateReview = prevMonth（当月 PE 已出现，prevMonth 可完成审核），
   // lastSwitch = prevMonth（模拟上月刚切过档）→ cooldown=0 < 6 → 挡住。
   // 用满仓期持仓：建仓期即使被挡住也会按当前档 deploy 补齐，测不到「无单」。
@@ -246,11 +209,10 @@ async function main() {
   {
     const latest = JSON.parse(await kv.get('five_etf:latest'));
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
-    const state = JSON.parse(await kv.get('five_etf:state'));
     check('P0-4 反向切换被冷却挡住：mode=null 无单', latest.mode === null && latest.orders.length === 0, JSON.stringify(latest.mode));
     check('冷却期原因写进 notes', latest.notes.some((n) => n.includes('冷却期')), JSON.stringify(latest.notes));
-    check('lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
-    check('被挡住的切换不设 pendingBand', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
+    check('被挡住时 lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
+    check('被挡住时 activeBand 保持 S', portfolio.activeBand === 'S', JSON.stringify(portfolio.activeBand));
   }
 
   // ── 4j. 建仓期：档位被冷却挡住 → 不改档位，但仍按当前档 deploy 补齐（不写 lastSwitch）
@@ -266,7 +228,7 @@ async function main() {
     const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
     check('建仓期：冷却挡住档位后仍按当前档 deploy 补齐', lastReview.mode === 'deploy' && lastReview.orders.length > 0, JSON.stringify(lastReview?.mode));
-    check('建仓期 deploy 不动档位', lastReview.activeBand === 'S', JSON.stringify(lastReview?.activeBand));
+    check('建仓期 deploy 不动档位', portfolio.activeBand === 'S', JSON.stringify(portfolio.activeBand));
     check('建仓期 deploy 不写 lastSwitch', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
   }
 
@@ -283,26 +245,7 @@ async function main() {
     check('建仓期 notes 不出现「偏离 X.Xpp」这类 pp 计算', !latest.notes.some((n) => /偏离 \d+(\.\d+)?pp/.test(n)), JSON.stringify(latest.notes));
   }
 
-  // ── 4d. P1-13：建议没确认 → 不占冷却，月检继续重提，并提示挂了多久
-  await wipe();
-  globalThis.__peHistory = [
-    { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
-    { d: yesterday.replace(/-/g, ''), p: 13.08 },
-  ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N', lastSwitch: null }));
-  await kv.put('five_etf:state', JSON.stringify({
-    lastReviewMonth: lastReviewSeed, pendingBand: 'S', pendingSince: lastReviewSeed,
-  }));
-  await runFiveEtf(env);
-  {
-    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
-    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
-    check('P1-13 未确认则继续出切换清单', lastReview.mode === 'switch' && lastReview.orders.length > 0, JSON.stringify(lastReview?.mode));
-    check('P1-13 未确认期间 lastSwitch 仍为空', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
-    check('P1-13 挂起月数写进 notes', lastReview.notes.some((n) => n.includes('已挂 1 个月未确认')), JSON.stringify(lastReview.notes));
-  }
-
-  // ── 4e. P1-14：缺口计时在日更路径也要落盘（出现即置位、补上即清空）
+  // ── 4e. P1-14：缺口计时在日更路径也要落盘（出现即置位、补上即清空），且日更不动档位
   await wipe();
   globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
   await kv.put('five_etf:portfolio', JSON.stringify(realPortfolio));
@@ -311,7 +254,8 @@ async function main() {
   {
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
     check('P1-14 日更缺口出现即置 spxGapSince', portfolio.spxGapSince === currentMonth, JSON.stringify(portfolio.spxGapSince));
-    check('P1-14 日更不写 lastSwitch', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
+    check('日更不写 lastSwitch', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
+    check('日更不改档位（档位只由月检写）', portfolio.activeBand === 'S', JSON.stringify(portfolio.activeBand));
   }
   globalThis.__spxIopv = 2.6; // 溢价归零 → 缺口被买掉
   await runFiveEtf(env);
@@ -320,112 +264,21 @@ async function main() {
     check('P1-14 缺口补上后 spxGapSince 清空', portfolio.spxGapSince === null, JSON.stringify(portfolio.spxGapSince));
   }
 
-  // ── 4f. P1-13 配套：建议挂 ≥3 个月未确认 → 恢复非月末偏离预警
-  // 满仓期专用：建仓期一律 deploy 补齐、不做偏离预警，测不到这条。
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 12.5 }];
-  await kv.put('five_etf:portfolio', JSON.stringify(fullPortfolio));
-  await kv.put('five_etf:state', JSON.stringify({
-    lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -3),
-  }));
-  await runFiveEtf(env);
-  {
-    const latest = JSON.parse(await kv.get('five_etf:latest'));
-    check('P1-13 挂 3 个月后恢复偏离预警邮件', sentSubjects().some((s) => s.includes('非月末单腿偏离')), JSON.stringify(sentSubjects()));
-    check('P1-13 恢复原因写进 notes', latest.notes.some((n) => n.includes('恢复非月末偏离预警')), JSON.stringify(latest.notes));
-  }
-
-  // ── 4g. N1①：连续 4 个月未确认 → pendingSince 保持首月不刷新 → 挂起月数真实累计，
-  //        第 4 次月检提示「已挂 3 个月」，第 5 次运行（日更）恢复偏离预警。
-  await wipe();
-  {
-    const m0 = shiftMonth(currentMonth, -4);
-    const m1 = shiftMonth(currentMonth, -3);
-    const m2 = shiftMonth(currentMonth, -2);
-    const m3 = prevMonth;
-    globalThis.__peHistory = [
-      { d: `${m0.replace('-', '')}30`, p: 9.5 },
-      { d: `${m1.replace('-', '')}30`, p: 9.5 },
-      { d: `${m2.replace('-', '')}30`, p: 9.5 },
-      { d: `${m3.replace('-', '')}30`, p: 9.5 },
-      { d: yesterday.replace(/-/g, ''), p: 9.5 },
-    ];
-    await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
-    await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(m0, -1) }));
-    for (let i = 0; i < 4; i++) await runFiveEtf(env);
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    const lastReview = JSON.parse(await kv.get('five_etf:lastReview'));
-    check('N1① 连续未确认时 pendingSince 保持首月', state.pendingSince === m0, JSON.stringify(state.pendingSince));
-    check('N1① 第 4 次月检提示已挂 3 个月', lastReview.notes.some((n) => n.includes('已挂 3 个月未确认')), JSON.stringify(lastReview?.notes));
-  }
-  await runFiveEtf(env); // 第 5 次：candidateReview=当月、latestPEMonth=当月 → 日更路径
-  {
-    const latest = JSON.parse(await kv.get('five_etf:latest'));
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('N1① 挂满 3 个月后日更恢复偏离预警', latest.notes.some((n) => n.includes('恢复非月末偏离预警')), JSON.stringify(latest?.notes));
-    check('N1① 恢复预警时 pendingBand 仍在（未确认）', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
-  }
-
-  // ── 4h. N1②（日更兜底）：建议后 PE 反转回当前档 → 日更清空挂起建议
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 13.4 }];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
-  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -2) }));
-  await runFiveEtf(env);
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('N1② 日更：PE 反转后清空挂起建议', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
-    check('N1② 日更：pendingSince 一并清空', (state.pendingSince ?? null) === null, JSON.stringify(state.pendingSince));
-  }
-
-  // ── 4i. N1②（月检路径）：建议后 PE 反转 → 下月月检清空挂起建议
-  await wipe();
-  globalThis.__peHistory = [
-    { d: `${shiftMonth(currentMonth, -2).replace('-', '')}30`, p: 9.5 },
-    { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
-    { d: yesterday.replace(/-/g, ''), p: 13.4 },
-  ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
-  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(currentMonth, -3) }));
-  await runFiveEtf(env); // 月检 shiftMonth(currentMonth,-2)：建议 B → pendingBand=B
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('N1② 月检：先产生挂起建议 B', state.pendingBand === 'B', JSON.stringify(state.pendingBand));
-  }
-  await runFiveEtf(env); // 月检 prevMonth：PE 13.4 回到 S → 建议作废 → 清空
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('N1② 月检：候选回到当前档后清空挂起建议', (state.pendingBand ?? null) === null, JSON.stringify(state.pendingBand));
-    check('N1② 月检：pendingSince 一并清空', (state.pendingSince ?? null) === null, JSON.stringify(state.pendingSince));
-  }
-
-  // ── 4l. P1-1：PE 落在临界缓冲带（13.00–13.10）→ 建议只是「本月不动作」，不是作废。
-  //        月检与日更两条路径都必须保留挂起建议，否则「已挂 3 个月」永远攒不起来。
+  // ── 4l. 缓冲带（13.00–13.10）→ 本月不动作，不换档、不写 lastSwitch
   await wipe();
   globalThis.__peHistory = [
     { d: `${prevMonth.replace('-', '')}30`, p: 13.05 },
     { d: yesterday.replace(/-/g, ''), p: 13.05 },
   ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N' }));
-  await kv.put('five_etf:state', JSON.stringify({
-    lastReviewMonth: lastReviewSeed, pendingBand: 'S', pendingSince: shiftMonth(currentMonth, -2),
-  }));
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N', lastSwitch: null }));
+  await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
   await runFiveEtf(env);
   {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('P1-1 月检：缓冲带内不清空挂起建议', state.pendingBand === 'S', JSON.stringify(state.pendingBand));
-    check('P1-1 月检：缓冲带内保留挂起起点', state.pendingSince === shiftMonth(currentMonth, -2), JSON.stringify(state.pendingSince));
-  }
-  await wipe();
-  globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 13.05 }];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N' }));
-  await kv.put('five_etf:state', JSON.stringify({
-    lastReviewMonth: currentMonth, pendingBand: 'S', pendingSince: shiftMonth(currentMonth, -2),
-  }));
-  await runFiveEtf(env);
-  {
-    const state = JSON.parse(await kv.get('five_etf:state'));
-    check('P1-1 日更：缓冲带内不清空挂起建议', state.pendingBand === 'S', JSON.stringify(state.pendingBand));
+    const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
+    const latest = JSON.parse(await kv.get('five_etf:latest'));
+    check('P1-1 缓冲带内不换档', portfolio.activeBand === 'N', JSON.stringify(portfolio.activeBand));
+    check('P1-1 缓冲带内不写 lastSwitch', portfolio.lastSwitch === null, JSON.stringify(portfolio.lastSwitch));
+    check('P1-1 缓冲带内无切换清单', latest.mode !== 'switch', JSON.stringify(latest.mode));
   }
 
   // ── 5. 数据故障只报一次 + 恢复通知
