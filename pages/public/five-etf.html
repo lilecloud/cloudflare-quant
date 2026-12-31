@@ -3,100 +3,27 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-<title>五腿组合</title>
-<style>
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#070b12;--bg2:#0b1119;
-  --card:#101722;--card2:#141d2b;
-  --border:#1c2736;--border2:#2a3a50;
-  --text:#e8eef7;--text2:#aebcd0;--dim:#6b7a90;
-  --accent:#22d3ee;--accent2:#3b82f6;
-  --green:#22c55e;--red:#ef4444;--yellow:#eab308;
-  --grad:linear-gradient(135deg,#22d3ee 0%,#3b82f6 100%);
-}
-html{font-size:16px}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC',Helvetica,Arial,sans-serif;background:radial-gradient(1100px 400px at 50% -10%,rgba(34,211,238,.07),transparent 60%),var(--bg);color:var(--text);min-height:100vh;padding:22px 16px;-webkit-font-smoothing:antialiased}
-.container{max-width:1000px;margin:0 auto}
-.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
-
-.topbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:20px;flex-wrap:wrap}
-h1{font-size:1.4rem;font-weight:700;letter-spacing:-.01em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.nav-links{display:flex;gap:10px;flex-wrap:wrap}
-.nav-link{color:var(--accent);text-decoration:none;font-size:.85rem;padding:7px 15px;border:1px solid var(--border2);border-radius:9px;transition:all .18s;white-space:nowrap;background:rgba(34,211,238,.04)}
-.nav-link:hover{border-color:var(--accent);background:rgba(34,211,238,.1)}
-
-.card{border:1px solid var(--border);border-radius:14px;background:linear-gradient(180deg,var(--card2) 0%,var(--card) 100%);padding:18px 20px;margin-bottom:16px}
-.card-title{font-size:.95rem;font-weight:700;margin-bottom:12px;color:var(--text)}
-.muted{color:var(--dim);font-size:.85rem}
-.error{display:none;padding:14px 16px;border:1px solid rgba(239,68,68,.5);border-radius:11px;background:rgba(239,68,68,.08);color:#fca5a5;margin-bottom:16px;font-size:.9rem}
-
-.stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
-.stat{border:1px solid var(--border);border-radius:11px;padding:12px 14px;background:var(--card)}
-.stat .k{color:var(--dim);font-size:.78rem;margin-bottom:5px}
-.stat .v{font-size:1.05rem;font-weight:700;font-variant-numeric:tabular-nums}
-.stat .v.small{font-size:.88rem}
-.band-B{color:#22c55e}.band-N{color:#eab308}.band-S{color:#ef4444}
-
-table{width:100%;border-collapse:collapse;font-size:.84rem;font-variant-numeric:tabular-nums}
-th{text-align:left;color:var(--dim);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--border);font-size:.76rem;white-space:nowrap}
-td.num-r{white-space:nowrap}
-td{padding:8px 10px;border-bottom:1px solid rgba(28,39,54,.7);color:var(--text2)}
-td:first-child,th:first-child{padding-left:0}
-.tbl-wrap{overflow-x:auto}
-
-.note{padding:9px 12px;border-radius:9px;font-size:.84rem;margin-top:8px;background:rgba(34,211,238,.06);border:1px solid rgba(34,211,238,.15);color:var(--text2);line-height:1.6}
-
-form label{display:block;color:var(--dim);font-size:.78rem;margin:10px 0 4px}
-form input,form select{padding:9px 12px;border:1px solid var(--border);border-radius:9px;background:var(--card);color:var(--text);font-size:.9rem;outline:none;width:100%}
-form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(34,211,238,.13)}
-.actions{margin-top:16px;display:flex;gap:10px;flex-wrap:wrap}
-.btn{padding:10px 22px;border:1px solid var(--border2);border-radius:10px;background:var(--card);color:var(--text);font-size:.9rem;cursor:pointer;transition:all .18s}
-.btn:hover{border-color:var(--accent)}
-.btn.primary{background:var(--grad);color:#04121a;border:none;font-weight:700}
-.btn:disabled{opacity:.45;cursor:not-allowed}
-.hint{color:var(--dim);font-size:.78rem;margin-top:6px;line-height:1.5}
-
-/* 配置卡：查看态 / 编辑态 / 二次确认 */
-.card-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
-.card-head .card-title{margin-bottom:0}
-.btn-sm{padding:6px 15px;border-radius:8px;font-size:.82rem}
-.num-r{text-align:right}
-#portfolio-view-meta{font-size:.84rem;color:var(--text2);line-height:1.9}
-#portfolio-view-meta .k{color:var(--dim)}
-.meta-row{display:flex;gap:18px;flex-wrap:wrap;align-items:center}
-.meta-row .k{margin-right:5px}
-.tag{display:inline-block;padding:2px 9px;border-radius:7px;font-size:.78rem;font-weight:700;border:1px solid var(--border2)}
-.tag.B{color:#22c55e;border-color:rgba(34,197,94,.4);background:rgba(34,197,94,.08)}
-.tag.N{color:#eab308;border-color:rgba(234,179,8,.4);background:rgba(234,179,8,.08)}
-.tag.S{color:#ef4444;border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08)}
-.tag.none{color:var(--dim)}
-.mask{position:fixed;inset:0;background:rgba(3,7,12,.74);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50}
-.mask[hidden]{display:none}
-.modal{width:100%;max-width:540px;background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--border2);border-radius:14px;padding:20px;max-height:88vh;overflow:auto}
-.modal-title{font-size:1rem;font-weight:700;margin-bottom:12px}
-.confirm-body{font-size:.86rem;color:var(--text2);line-height:1.7}
-.diff{width:100%;border-collapse:collapse;font-size:.82rem;margin:10px 0}
-.diff th{font-size:.74rem}
-.diff td{padding:6px 8px;border-bottom:1px solid rgba(28,39,54,.7)}
-.diff .old{color:var(--dim)}
-.diff .new{color:var(--accent);font-weight:700}
-.diff .up{color:var(--green)}
-.diff .down{color:var(--red)}
-.warn{padding:10px 12px;border-radius:9px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.32);color:#fca5a5;margin-top:12px;font-size:.82rem;line-height:1.65}
-.warn strong{color:#fecaca}
-.adj-buy{color:#ef4444;font-weight:700}.adj-sell{color:#22c55e;font-weight:700}
-.plan-head{font-size:.95rem;font-weight:700;margin-bottom:10px;line-height:1.6}
-@media(max-width:720px){.stat-grid{grid-template-columns:1fr 1fr}#portfolio-form>div:first-child{grid-template-columns:1fr!important}.hide-sm{display:none}th,td{padding:8px 6px;font-size:.78rem}}
-</style>
+<meta name="theme-color" content="#04070d">
+<title>五腿组合 · Quant Console</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/theme.css">
 </head>
 <body>
 <div class="container">
   <div class="topbar">
-    <h1>🧭 五腿组合</h1>
+    <div class="brand">
+      <img class="brand-icon" src="/icon.png" alt="Quant Console">
+      <div class="brand-text">
+        <h1>五腿组合</h1>
+        <div class="brand-sub">Five-Leg Portfolio</div>
+      </div>
+    </div>
     <div class="nav-links">
-      <a class="nav-link" href="/">📊 指数估值</a>
-      <a class="nav-link" href="/monitor">📡 信号监控</a>
+      <a class="nav-link" href="/">估值</a>
+      <a class="nav-link" href="/monitor">信号</a>
+      <a class="nav-link" href="/five-etf" aria-current="page">五腿</a>
     </div>
   </div>
 
@@ -140,7 +67,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
       <div class="card-title">我的持仓</div>
       <button type="button" class="btn btn-sm" id="btn-edit">编辑</button>
     </div>
-    <div class="muted">成交后回来更新各标的实际份额即可，档位与切换月份由系统按份额变化自动判定，不用手填。导入金额不足一手短融的余钱放进下面的「账户现金」，页面会把它和短融合并成一条「现金」展示。仅用于提示，不会自动下单。</div>
+    <div class="muted">成交后回来更新各标的实际份额即可，档位与切换月份由系统按份额变化自动判定，不用手填。不足一手短融的余钱放进下面的「账户现金」，页面会把它和短融合并成一条「现金」展示。仅用于提示，不会自动下单。</div>
 
     <!-- 查看态（默认） -->
     <div id="portfolio-view">
@@ -156,7 +83,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
 
     <!-- 编辑态 -->
     <form id="portfolio-form" hidden style="max-width:640px">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 14px">
+      <div class="form-grid" style="grid-template-columns:1fr 1fr">
         <div><label>红利ETF 515180 份额</label><input type="number" min="0" step="1" id="pos-RED"></div>
         <div><label>A500ETF 563360 份额</label><input type="number" min="0" step="1" id="pos-A500"></div>
         <div><label>标普500ETF 513500 份额</label><input type="number" min="0" step="1" id="pos-SPX"></div>
