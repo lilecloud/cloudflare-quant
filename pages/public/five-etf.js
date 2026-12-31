@@ -10,6 +10,8 @@ const LEG_INFO = {
 const BAND_CN = { B: '买入档', N: '中性档', S: '卖出档' };
 const LEG_ORDER = ['RED', 'A500', 'SPX', 'GOLD', 'BOND', 'PARK'];
 const MODE_CN = { switch: '档位切换', rebalance: '季末权重带再平衡', emergency: '非月末偏离预警', deploy: '建仓期补齐' };
+// 短融（511360）与券商余额理财都是现金，展示上合并成一条「现金」
+const CASH_LABEL = '现金';
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -79,6 +81,9 @@ function renderLatest(latest, portfolio) {
 
   const orderMap = new Map((latest.orders || []).map((o) => [o.leg, o]));
   const total = latest.totalValue ?? 0;
+  // 快照里「现金」（券商余额理财）没有单独一行，从权重缺口反推：Σ权重 < 1 的差额就是它。
+  // 展示上把「短融 + 余额理财」并成一条「现金」，否则各行占比加起来不到 100%、看着像丢了钱。
+  const snapCashWeight = Math.max(0, 1 - LEG_ORDER.reduce((sum, leg) => sum + Number(latest.currentWeights?.[leg] ?? 0), 0));
   for (const leg of LEG_ORDER) {
     const info = LEG_INFO[leg];
     const o = orderMap.get(leg);
@@ -92,9 +97,15 @@ function renderLatest(latest, portfolio) {
     const targetCell = leg === 'PARK'
       ? '<span class="muted">0.0%</span>'
       : fmtPct(latest.targetWeights?.[leg]);
-    tr.innerHTML = `<td>${esc(info.name)}${leg === 'PARK' ? '<span class="hide-sm">（现金池）</span>' : ''}</td>
-      <td class="num-r num hide-sm">${info.code}</td>
-      <td class="num-r num">${fmtPct(latest.currentWeights?.[leg])}</td>
+    const nowPct = leg === 'PARK'
+      ? latest.currentWeights?.[leg] == null ? null : latest.currentWeights[leg] + snapCashWeight
+      : latest.currentWeights?.[leg];
+    const label = leg === 'PARK'
+      ? `${esc(CASH_LABEL)}<span class="hide-sm">（短融＋余额理财）</span>`
+      : esc(info.name);
+    tr.innerHTML = `<td>${label}</td>
+      <td class="num-r num hide-sm">${leg === 'PARK' ? '短融+现金' : info.code}</td>
+      <td class="num-r num">${fmtPct(nowPct)}</td>
       <td class="num-r num">${targetCell}</td>
       <td class="num-r num">${fmtNum(now, 0)}</td>
       <td class="num-r num ${adjCls}">${adjTxt}</td>
@@ -231,18 +242,31 @@ function renderView(portfolio) {
   const tbody = $('portfolio-view-tbody');
   const live = liveAssets(portfolio, lastLatest);
   tbody.innerHTML = '';
+  const cashVal = Number(portfolio.cash ?? 0);
+  const parkVal = live.marketValue.PARK;
+  const cashAll = parkVal + cashVal;
+  const cashAllW = live.total > 0 ? cashAll / live.total : 0;
   for (const leg of LEG_ORDER) {
     const shares = Number(portfolio.positions?.[leg] ?? 0);
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(LEG_INFO[leg].name)}</td><td class="num-r num hide-sm">${LEG_INFO[leg].code}</td>
-      <td class="num-r num">${fmtNum(shares, 0)}</td>
-      <td class="num-r num">${fmtNum(live.marketValue[leg], 0)}</td>
-      <td class="num-r num">${fmtPct(live.weights[leg])}</td>`;
+    if (leg === 'PARK') {
+      // 短融与券商余额理财都是现金，合成一条展示（拆分明细放在下面的 meta 里）
+      tr.innerHTML = `<td>${esc(CASH_LABEL)}<span class="hide-sm">（短融＋余额理财）</span></td>
+        <td class="num-r num hide-sm">短融+现金</td>
+        <td class="num-r num">${fmtNum(shares, 0)}</td>
+        <td class="num-r num">${fmtNum(cashAll, 0)}</td>
+        <td class="num-r num">${fmtPct(cashAllW)}</td>`;
+    } else {
+      tr.innerHTML = `<td>${esc(LEG_INFO[leg].name)}</td><td class="num-r num hide-sm">${LEG_INFO[leg].code}</td>
+        <td class="num-r num">${fmtNum(shares, 0)}</td>
+        <td class="num-r num">${fmtNum(live.marketValue[leg], 0)}</td>
+        <td class="num-r num">${fmtPct(live.weights[leg])}</td>`;
+    }
     tbody.appendChild(tr);
   }
   const snapDiff = Math.abs(live.total - Number(lastLatest?.totalValue ?? 0));
   $('portfolio-view-meta').innerHTML = `<div class="meta-row">
-    <span><span class="k">账户现金</span> ${fmtNum(portfolio.cash ?? 0, 2)} 元</span>
+    <span><span class="k">现金合计</span> ${fmtNum(cashAll, 2)} 元<small class="muted">（短融 ${fmtNum(parkVal, 0)} ＋ 余额理财 ${fmtNum(cashVal, 2)}）</small></span>
     <span><span class="k">总资产</span> ${fmtNum(live.total, 0)} 元<small class="muted">（五腿市值＋现金，按 ${esc(lastLatest?.quoteDate ?? '最新行情')} 价估算）</small></span>
     <span><span class="k">当前执行档位</span> ${bandTag(portfolio.activeBand)}</span>
     <span><span class="k">最近换档</span> ${esc(portfolio.lastSwitch ?? '—')}</span>

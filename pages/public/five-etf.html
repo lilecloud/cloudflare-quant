@@ -140,7 +140,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
       <div class="card-title">我的持仓</div>
       <button type="button" class="btn btn-sm" id="btn-edit">编辑</button>
     </div>
-    <div class="muted">成交后回来更新各标的实际份额即可，档位与切换月份由系统按份额变化自动判定，不用手填。仅用于提示，不会自动下单。</div>
+    <div class="muted">成交后回来更新各标的实际份额即可，档位与切换月份由系统按份额变化自动判定，不用手填。导入金额不足一手短融的余钱放进下面的「账户现金」，页面会把它和短融合并成一条「现金」展示。仅用于提示，不会自动下单。</div>
 
     <!-- 查看态（默认） -->
     <div id="portfolio-view">
@@ -164,7 +164,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
         <div><label>十年国债ETF 511260 份额</label><input type="number" min="0" step="1" id="pos-BOND"></div>
         <div><label>短融ETF 511360 份额</label><input type="number" min="0" step="1" id="pos-PARK"></div>
       </div>
-      <div><label>账户现金（元；停在短融的算在 511360 份额里，这里通常填 0）</label><input type="number" min="0" step="0.01" id="cash"></div>
+      <div><label>账户现金＝券商余额理财（元）<br><span class="muted">与短融合并显示为「现金」，这里只填没停进 511360 的那部分</span></label><input type="number" min="0" step="0.01" id="cash"></div>
       <div class="actions">
         <button type="submit" class="btn primary" id="btn-save">保存</button>
         <button type="button" class="btn" id="btn-cancel">取消</button>
