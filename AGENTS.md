@@ -161,6 +161,10 @@ worker/
 - **建仓期 vs 满仓期（`MIN_TOTAL_FOR_DEPLOY = 100000`）**：
   - 总市值 < 10 万 = **建仓期** → `mode='deploy'`，按当前档位目标权重直接补齐各腿，**不设 5pp 权重带、不计算偏离 pp、不受最小交易额 3,000 限制**（只保留「摊到各腿都不足一手 → 本月不交易」的兜底）。建仓期不发非月末偏离预警。
   - 总市值 ≥ 10 万 = **满仓期** → 季末 5pp 权重带 + 日更 10pp 非月末例外，仍受 3,000 门槛。
+  - **满仓期换档只动两只**：`switch` 模式下 `calcOrders` 把 `RED / SPX / GOLD` 的 `wanted` 冻结成当前市值（`switchOnly` 分支），只有 A500 与 BOND 按目标此消彼长（三档里这两腿之和恒为 0.25）。标普溢价补足（手册 8.1「每月查一次」）与缺口停放的 `bondExtra` 在换档月让路，否则「红利、标普、黄金这一腿不动」守不住。**换档月的可用买款只有卖出净额**：`cashAvail` 从 0 起算，`portfolio.cash` 与短融不参与，⑥.5 卖短融补款也跳过；卖出所得只能买对手腿，买不进的部分留现金 / 短融，不得挪去买红利或标普（手册第七章「卖出的钱去哪」）。季末 `rebalance` 与非月末 `emergency` 仍是全腿拉回目标，不受此限。
+  - **卖不动也要有说明**：整手约束下差额不足一手（国债一手约 1.35 万，12 万账户的 5pp 常不足一手）就不成交，但 `notes` 必须写「本腿超配 N 元 < 一手 M 元，本月卖不动」，否则用户看到档位切了却没单会以为引擎漏了。建仓期不提示（那里超配是「钱停放着」，且本来就不算偏离）。
+  - **冷却＝纯间隔 6 个自然月（手册第五章第 3 步）**：`blocked = changedBand && cooldown != null && cooldown < 6`，`cooldown = monthDiff(lastSwitch, reviewMonth)`（只看年月，不看日）。**任何换档都受此约束，不分同向/反向**——第六章「同向继续（中性→卖出→更卖出）不受限」是从更细档位刻度沿袭的说法，三档模型里没有「更卖出」这一档，不实现为方向豁免（早先按方向做过一版，已回退，别再引入）。从未切换（`lastSwitch` 为空）时 `cooldown` 为 null，不挡。
+  - **手册六/九章另外两条硬约束**：① 单腿实际占比 > 40% 时 `notes` 报「越过红线，优先减持本腿」（PARK 是现金，不算腿）；② 单笔订单金额 > 20% 总市值时提示「拆 2–3 个交易日、每天不超过 1/3」。标普 2–4% 溢价的限幅是**该腿差额**的 1/3（不是目标的 1/3），分月补完。
   - **建仓期优先 `deploy`，不被 `switch` 抢走（v3.14）**：判定顺序改成 `deployPhase ? deploy : (changedBand && !blocked ? switch : …)`。原因：`switch` 受 3,000 门槛 + 「国债一手约 1.35 万 ≈ 4~5 万账户的 5pp」颗粒度限制，4~5 万的账户换档时常常连一手都调不动（实测总市值 42,569 的账户，S→N 只想卖 7,083 元国债，一手 13,468，`floor` 后 0 手，全单被 3,000 门槛降级为不做，档位切了钱没动）。建仓期没有「刚切换就反悔」问题，直接按目标补齐。冷却仍有效：`blocked` 时 `activeBand` 保持当前档，`deploy` 就按当前档补。
   - 建仓期 `deploy` 若真的换了档（`changedBand && !blocked`，且模板降级后 `mode` 仍为 `deploy`），**同样写 `post.lastSwitch = reviewMonth`**，否则 `lastSwitch` 永不更新、冷却在建仓期等于不存在，PE 在临界带反复时会来回买卖。
 - **缺口停放的一手降级链（用户约定）**：任何「钱流向国债」的分支都按一手金额降级——不足一手国债（约 13,476 元）→ 改停短融；不足一手短融（约 11,434 元）→ 留现金。等待时长决定去向：0–3 月短融，满 3 月转国债并**一直停着（满 6 月继续国债、不做二次替代，每年 12 月重评）**，不再挪回短融。
@@ -181,11 +185,11 @@ worker/
 ## 引擎回归测试（改引擎前必跑）
 
 ```bash
-npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-writer.mjs（共 80 项）
+npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-writer.mjs（共 90 项）
 ```
 
-- `run.mjs`：esbuild 打包 JS 引擎，对固定期望值做 15 个场景的 golden 回归，断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/满 6 月继续国债/清空/重计）。场景分三类：建仓期（S1/S3/S10，`deploy` 补齐、不走权重带）、满仓期（S4–S6/S15，5pp 与 10pp）、缺口停放（S7–S9 + S12–S14，覆盖一手降级链的三个分支）。**缺口落点用 `expectNotes` 断言**：钱最终买到哪个标的会被季末权重带的目标金额叠加掩盖（diff 常不足一手），只有 notes 能反映「短融 / 国债 / 留现金」的决策。
-- `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、**月检只写 pendingBand 不写 activeBand/lastSwitch**、反向切换被冷却挡住时档位与 lastSwitch 都不动且不产生新建议、缓冲带内不换档不产生建议、待执行建议期间抑制偏离预警、挂满 3 个月恢复预警、PE 反转后日更作废建议、日更不改档且只 patch `spxGapSince`（P1-14：出现即置位、补上即清空）、建仓期语义（冷却挡住档位仍 deploy 补齐、deploy 不写 lastSwitch、不发偏离预警且 notes 不出现 pp 计算）、数据故障只报一次与恢复通知。**`realPortfolio` 是建仓期持仓、`fullPortfolio` 是满仓期持仓**：涉及偏离预警/权重带/冷却无单的用例必须用 `fullPortfolio`，用错会测不到。`__spxIopv` 桩变量可把标普溢价调到 0 来验证缺口被买掉后的清空。
+- `run.mjs`：esbuild 打包 JS 引擎，对固定期望值做 20 个场景的 golden 回归，断言档位 / mode / 下单清单 / post（lastSwitch、lastRebalance、spxGapSince）逐项一致，外加一条 5 个月连续性链（缺口计时出现/转国债/满 6 月继续国债/清空/重计）。场景分四类：建仓期（S1–S3/S10/S11，`deploy` 补齐、不走权重带、卖出所得可流入任何欠配腿）、满仓期（S4–S6/S15，5pp 与 10pp）、缺口停放（S7–S9 + S12–S14，覆盖一手降级链的三个分支）、满仓期换档只动两只（S16/S17 双向 + S18 国债不足一手卖不动）、冷却间隔（S19 未满 6 个月挡 / S20 满 6 个月放行）。**缺口落点用 `expectNotes` 断言**：钱最终买到哪个标的会被季末权重带的目标金额叠加掩盖（diff 常不足一手），只有 notes 能反映「短融 / 国债 / 留现金」的决策。
+- `state.mjs`：miniflare 内存 KV + fetch/PE/邮件桩，覆盖自动初始化、**月检只写 pendingBand 不写 activeBand/lastSwitch**、冷却期内换档被挡住时档位与 lastSwitch 都不动且不产生新建议、缓冲带内不换档不产生建议、待执行建议期间抑制偏离预警、挂满 3 个月恢复预警、PE 反转后日更作废建议、日更不改档且只 patch `spxGapSince`（P1-14：出现即置位、补上即清空）、建仓期语义（冷却挡住档位仍 deploy 补齐、deploy 不写 lastSwitch、不发偏离预警且 notes 不出现 pp 计算）、数据故障只报一次与恢复通知。**`realPortfolio` 是建仓期持仓、`fullPortfolio` 是满仓期持仓**：涉及偏离预警/权重带/冷却无单的用例必须用 `fullPortfolio`，用错会测不到。`__spxIopv` 桩变量可把标普溢价调到 0 来验证缺口被买掉后的清空。
 - `pages/test/put-writer.mjs`：esbuild 打包 Pages `functions/api/five-etf.ts` + miniflare 内存 KV，直接调 `onRequestPut`，守「引擎字段单一写者」：PUT 只接受 `positions + cash`，body 里带 `activeBand / lastSwitch / spxGapSince`（含 `confirm:true`）一律不采信；非法份额返回 400。
 - **Python 基线 `5-etf/scripts/five_leg.py` 已退役**（功能迁移完成，`5-etf/` 目录计划删除）：不再做跨语言对拍，只对固定期望值回归。期望值必须是实测 dump 出来的数字，**不要手算**；改规则后同步更新对应场景的 `expect` / `expectNotes`。不要再引入任何跨语言对拍。
 - 测试依赖显式声明在 `devDependencies`（`esbuild` / `miniflare`），不要依赖 wrangler 的传递依赖——CI 用 `npm ci`，传递依赖不受你控制。

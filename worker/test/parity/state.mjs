@@ -1,7 +1,7 @@
 // 五腿状态机 e2e（miniflare 内存 KV + fetch/PE/邮件桩），对应评审 P0-2 / P0-3 / P1-4 / P2-7 验收项：
 // 1. 首次运行自动初始化档位 + 初始化邮件，持仓未录前 status=needs_setup
 // 2. 月检只给建议（pendingBand），不自动改档位 —— 份额回填才算执行（v3.16）
-// 3. 冷却挡住反向切换时档位与 lastSwitch 都不动
+// 3. 冷却挡住换档时档位与 lastSwitch 都不动（纯间隔 6 个自然月，不分方向）
 // 4. 待执行建议抑制偏离预警；挂满 3 个月恢复；PE 反转则作废
 // 5. 同一数据故障连跑 3 次只发 1 封；恢复后发 1 封“已恢复”
 // 6. P1-13：未确认的切换不占冷却，下月继续重提；挂起月数写进 notes
@@ -196,7 +196,7 @@ async function main() {
     check('月检邮件已发', sentSubjects().some((s) => s.includes(`${prevMonth} 月检`)));
   }
 
-  // ── 3. 冷却：已执行过换档（lastSwitch 有值）时反向切换被挡，档位与建议都不动
+  // ── 3. 冷却：已执行过换档（lastSwitch 有值）且未满 6 个月时换档被挡，档位与建议都不动
   await wipe();
   globalThis.__peHistory = [
     { d: `${prevMonth.replace('-', '')}30`, p: 9.5 },
@@ -209,7 +209,7 @@ async function main() {
     const latest = JSON.parse(await kv.get('five_etf:latest'));
     const portfolio = JSON.parse(await kv.get('five_etf:portfolio'));
     const state = JSON.parse(await kv.get('five_etf:state'));
-    check('P0-4 反向切换被冷却挡住：mode=null 无单', latest.mode === null && latest.orders.length === 0, JSON.stringify(latest.mode));
+    check('P0-4 冷却期内换档被挡住：mode=null 无单', latest.mode === null && latest.orders.length === 0, JSON.stringify(latest.mode));
     check('冷却期原因写进 notes', latest.notes.some((n) => n.includes('冷却期')), JSON.stringify(latest.notes));
     check('被挡住时 lastSwitch 未被误改', portfolio.lastSwitch === prevMonth, JSON.stringify(portfolio.lastSwitch));
     check('被挡住时 activeBand 保持 S', portfolio.activeBand === 'S', JSON.stringify(portfolio.activeBand));

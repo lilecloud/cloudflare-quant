@@ -147,15 +147,27 @@ export function calcOrders(
   for (const leg of ['RED', 'A500', 'SPX', 'GOLD', 'BOND'] as const) {
     wanted[leg] = targets[leg] * total;
   }
-  wanted.SPX = wantedOverrides.spx;
-  wanted.BOND += wantedOverrides.bondExtra;
-  wanted.PARK = wantedOverrides.park;
-  // 买不完的零头进蓄水池（对齐 five_leg.py 步骤 ⑤：mode in deploy/switch 才做）
-  if (mode === 'switch' || mode === 'deploy') wanted.PARK += Math.max(portfolio.cash - 1000, 0);
+  // 满仓期换档只动两只（手册第五章第 4 步）：A500 与国债此消彼长，
+  // 红利 / 标普 500 / 黄金冻结在当前市值。标普的溢价补足「每月查一次」（手册 8.1）在换档月让路，
+  // 缺口停放的国债加码（bondExtra）同样让路；账户现金也不参与换档，故下面 cashAvail 从 0 起算。
+  const switchOnly = mode === 'switch';
+  if (switchOnly) {
+    for (const leg of ['RED', 'SPX', 'GOLD'] as const) wanted[leg] = marketValue[leg];
+    wanted.PARK = marketValue.PARK;
+    notes.push('本月为档位切换：只动 A500 与国债 511260，红利 / 标普 500 / 黄金三腿冻结不动');
+  } else {
+    wanted.SPX = wantedOverrides.spx;
+    wanted.BOND += wantedOverrides.bondExtra;
+    wanted.PARK = wantedOverrides.park;
+    // 买不完的零头进蓄水池（对齐 five_leg.py 步骤 ⑤：mode in deploy 才做）
+    if (mode === 'deploy') wanted.PARK += Math.max(portfolio.cash - 1000, 0);
+  }
 
   // ⑥ 下单：先卖后买，买按优先级、整手、现金约束（单边 5bp）
+  // 换档月 cashAvail 从 0 起算：能用的钱只有卖出净额，账户里的短融 / 余额理财不参与换档。
   const orders: Order[] = [];
-  let cashAvail = portfolio.cash;
+  let cashAvail = switchOnly ? 0 : portfolio.cash;
+  let sellLeg: Leg | null = null;
   for (const leg of LEG_ORDER) {
     const diff = wanted[leg] - marketValue[leg];
     if (diff >= 0) continue;
@@ -163,6 +175,7 @@ export function calcOrders(
     if (lots <= 0) continue;
     const amount = lots * LOT * quotes.prices[leg];
     cashAvail += amount * (1 - COST);
+    sellLeg = leg;
     orders.push({ leg, code: LEG_INFO[leg].code, name: LEG_INFO[leg].name, side: '卖出', shares: lots * LOT, price: quotes.prices[leg], amount: Math.round(amount * 100) / 100 });
   }
 
@@ -171,7 +184,7 @@ export function calcOrders(
   // 卖出后把 PARK 目标压到「卖出后余额」，否则下个月月检会把它判成低配又买回来，变成来回摩擦。
   const buyNeed = BUY_PRIORITY.filter((leg) => leg !== 'PARK')
     .reduce((sum, leg) => sum + Math.max(0, wanted[leg] - marketValue[leg]), 0);
-  if (buyNeed > cashAvail && marketValue.PARK > 0) {
+  if (!switchOnly && buyNeed > cashAvail && marketValue.PARK > 0) {
     const parkPrice = quotes.prices.PARK;
     const parkLots = Math.floor(Math.min(buyNeed - cashAvail, marketValue.PARK) / parkPrice / LOT);
     if (parkLots > 0) {
@@ -187,7 +200,9 @@ export function calcOrders(
     }
   }
 
-  for (const leg of BUY_PRIORITY) {
+  // 换档月只允许买对手腿（A500 ↔ 国债），其余腿的目标已冻结、diff 本就为 0，这里再锁一道。
+  const buyLegs: Leg[] = switchOnly ? ['A500', 'BOND'] : BUY_PRIORITY;
+  for (const leg of buyLegs) {
     const diff = wanted[leg] - marketValue[leg];
     if (diff <= 0) continue;
     const lots = Math.floor(Math.min(diff, cashAvail / (1 + COST)) / quotes.prices[leg] / LOT);
@@ -200,6 +215,18 @@ export function calcOrders(
 
   // ⑦ 买单不成要说清原因，不许假装建满
   const bought = new Set(orders.filter((order) => order.side === '买入').map((order) => order.leg));
+  const sold = new Set(orders.filter((order) => order.side === '卖出').map((order) => order.leg));
+  // 卖单卖不动同样要说清：国债一手约 1.35 万，小账户的 5pp 常常不足一手，
+  // 档位切了却没有单，不说清用户会以为引擎漏了。建仓期不计算偏离，故不提示（那里超配是「钱停放着」）。
+  if (mode !== 'deploy') {
+    for (const leg of ['RED', 'A500', 'SPX', 'GOLD', 'BOND'] as const) {
+      const over = marketValue[leg] - wanted[leg];
+      const lotAmt = quotes.prices[leg] * LOT;
+      if (over > 0 && over < lotAmt && !sold.has(leg)) {
+        notes.push(`${LEG_INFO[leg].name} 本腿超配 ${Math.round(over)} 元 < 一手 ${Math.round(lotAmt)} 元，整手约束下本月卖不动（攒到下月或手动处理）`);
+      }
+    }
+  }
   for (const leg of LEG_ORDER) {
     const need = wanted[leg] - marketValue[leg];
     const lotAmt = quotes.prices[leg] * LOT;
@@ -207,7 +234,13 @@ export function calcOrders(
       notes.push(`${LEG_INFO[leg].name} 单手 ${Math.round(lotAmt)} 元 > 本腿缺口 ${Math.round(need)} 元，本月买不进（钱并入蓄水池或留现金）`);
     }
   }
-  if ((mode === 'switch' || mode === 'deploy') && cashAvail > MIN_TRADE) {
+  if (switchOnly) {
+    // 手册第七章「卖出的钱去哪」：换档卖出所得只能进对手腿，买不进就留现金 / 短融，不得挪去买红利或标普。
+    if (cashAvail > 0) {
+      const counterpart: Leg = sellLeg === 'BOND' ? 'A500' : 'BOND';
+      notes.push(`换档卖出净额 ${Math.round(cashAvail)} 元不足一手${LEG_INFO[counterpart].name}（${Math.round(quotes.prices[counterpart] * LOT)} 元），买不进的部分停短融 511360 / 券商余额理财，不闲置超过 5 个交易日，不得挪去买红利或标普`);
+    }
+  } else if (mode === 'deploy' && cashAvail > MIN_TRADE) {
     notes.push(`剩余现金 ${Math.round(cashAvail)} 元不足一手短融（${Math.round(quotes.prices.PARK * LOT)} 元），转入券商余额理财（自动计息、随时可用）`);
   }
 
@@ -232,6 +265,8 @@ export function buildDecision(
   const currentBand = portfolio.activeBand;
   const changedBand = !!candidateBand && !!currentBand && candidateBand !== currentBand;
   const cooldown = monthDiff(portfolio.lastSwitch, reviewMonth);
+  // 冷却口径按手册第五章第 3 步：**任何**换档都要距上次切换满 6 个自然月，不分方向
+  // （第六章「同向继续不受限」是从更细档位刻度沿袭的说法，三档模型里没有「更卖出」这一档）。
   const blocked = changedBand && cooldown !== null && cooldown < COOLDOWN_MONTHS;
   const activeBand = blocked ? currentBand : candidateBand;
   const notes: string[] = [];
@@ -270,9 +305,10 @@ export function buildDecision(
     notes.push(`513500 溢价 ${(premium * 100).toFixed(1)}% > 4%，本月不买标普`);
     spxAllow = 0;
   } else if (premium > PREM_BUY) {
-    const cap = spxTarget / 3;
+    // 手册六章「标普补足」：单次不超过**该腿差额**的 1/3，分月补完（不是目标的 1/3）。
+    const cap = spxAllow / 3;
     if (spxAllow > cap) {
-      notes.push(`513500 溢价 ${(premium * 100).toFixed(1)}% 在 2–4%，单次最多补该腿 1/3（上限 ${Math.round(cap)} 元）`);
+      notes.push(`513500 溢价 ${(premium * 100).toFixed(1)}% 在 2–4%，单次最多补该腿差额的 1/3（上限 ${Math.round(cap)} 元）`);
       spxAllow = cap;
     }
     notes.push(`溢价 ${(premium * 100).toFixed(1)}%：可买场内但限量；同时查 050025 / 161125 场外份额是否已恢复申购，恢复申购才走场外（溢价本身不是改买场外的理由）`);
@@ -281,6 +317,10 @@ export function buildDecision(
   // ③ 缺口落点：短融 →（3/6 月后）国债，且**每一段都按一手金额降级**。
   // 统一规则（用户约定）：钱要流向国债时，剩余金额不足一手国债 → 改停短融；
   // 不足一手短融 → 留现金。这条规则对所有「钱流向国债」的分支生效（含满 6 个月续停国债）。
+  // 满仓期换档月（switchMonth）不动标普、也不做缺口落点（换档只动 A500 与国债），
+  // 但缺口计时照常维护，否则起算点要等换档结束、最多晚一个月。
+  const deployPhase = values.total > 0 && values.total < MIN_TOTAL_FOR_DEPLOY;
+  const switchMonth = !deployPhase && !emergencyOnly && changedBand && !blocked && values.total > 0;
   const bondLotAmt = quote.prices.BOND * LOT;
   const parkLotAmt = quote.prices.PARK * LOT;
   let gap = spxTarget - values.marketValue.SPX - spxAllow;
@@ -288,9 +328,10 @@ export function buildDecision(
   if (gap < MIN_TRADE) gap = 0;
   let parkTarget = 0;
   let bondExtra = 0;
-  let gapSince = portfolio.spxGapSince;
-  if (gap > 0) {
-    if (!gapSince) gapSince = reviewMonth;
+  let gapSince = gap > 0 ? (portfolio.spxGapSince ?? reviewMonth) : null;
+  if (gap > 0 && switchMonth) {
+    notes.push(`标普缺口 ${Math.round(gap)} 元继续计时（已停 ${monthDiff(gapSince, reviewMonth) ?? 0} 个月）；本月为换档月，标普腿不动、缺口落点下月处理`);
+  } else if (gap > 0) {
     const waitMonths = monthDiff(gapSince, reviewMonth) ?? 0;
     if (waitMonths < TIER1) {
       if (gap >= parkLotAmt) {
@@ -315,9 +356,9 @@ export function buildDecision(
   }
 
   // ④ 本月动不动。建仓期（total < 10 万）与满仓期（≥ 10 万）是两套规则：
-  //   建仓期：按档位目标权重直接补齐，不设 5pp 权重带、**不计算偏离 pp**；
-  //   满仓期：季末 5pp 权重带 + 日更 10pp 非月末例外。
-  const deployPhase = values.total > 0 && values.total < MIN_TOTAL_FOR_DEPLOY;
+  //   建仓期：按档位目标权重直接补齐（卖出所得可以流入任何欠配的腿），不设 5pp 权重带、**不计算偏离 pp**；
+  //   满仓期：换档只动 A500 与国债；季末 5pp 权重带 + 日更 10pp 非月末例外。
+  //   达到 10 万即默认退出建仓期，不再回到 deploy。
   let mode: 'switch' | 'rebalance' | 'emergency' | 'deploy' | null = null;
   // 建仓期优先 deploy，不能被 switch 抢走：建仓期本来就没有「刚切换就反悔」的问题
   // （有钱就按目标补、没钱就等），而 switch 受 3,000 门槛与「国债一手约 1.35 万」的
@@ -326,7 +367,7 @@ export function buildDecision(
   if (deployPhase) {
     mode = 'deploy';
     notes.push(`建仓期（总市值 ${Math.round(values.total)} 元 < ${Math.round(MIN_TOTAL_FOR_DEPLOY / 10000)} 万）：按${BAND_NAMES[activeBand]}目标权重补齐各腿，不设 5pp 权重带、不计算偏离`);
-  } else if (!emergencyOnly && changedBand && !blocked) {
+  } else if (switchMonth) {
     mode = 'switch';
   }
   if (mode === null && values.total > 0) {
@@ -373,6 +414,21 @@ export function buildDecision(
     } else if (mode === 'deploy' && orders.length === 0) {
       notes.push('建仓期：可投入金额摊到各腿都不足一手，本月不交易');
       mode = null;
+    }
+  }
+
+  // 手册第九章红线：任何单只标的权重不超过 40%（PARK 是现金，不算腿）。
+  for (const leg of ['RED', 'A500', 'SPX', 'GOLD', 'BOND'] as const) {
+    const weight = values.currentWeights[leg] ?? 0;
+    if (weight > 0.4) {
+      notes.push(`${LEG_INFO[leg].name} 当前占比 ${(weight * 100).toFixed(1)}% > 40%，已越过手册第九章红线，优先减持本腿`);
+    }
+  }
+  // 手册六章「大额调仓」：单笔 > 20% 总市值要拆 2–3 个交易日、每天不超过 1/3。
+  if (values.total > 0) {
+    const bigOrders = orders.filter((order) => order.amount > values.total * 0.2);
+    if (bigOrders.length) {
+      notes.push(`单笔 ${bigOrders.map((order) => `${order.name} ${Math.round(order.amount)} 元`).join('、')} 超过总市值 20%，按手册六章拆 2–3 个交易日、每天不超过 1/3`);
     }
   }
 

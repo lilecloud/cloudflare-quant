@@ -61,7 +61,7 @@ const SCENARIOS = [
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: null,
     pe: 9.7, review: '2026-12', iopv: 2.5243,
-    expect: [['A500', '买入', 6000], ['GOLD', '买入', 1100], ['PARK', '卖出', 200], ['RED', '买入', 8100], ['SPX', '买入', 8300]],
+    expect: [['A500', '买入', 4300], ['GOLD', '买入', 1100], ['PARK', '卖出', 100], ['RED', '买入', 8100], ['SPX', '买入', 6700]],
     expectMode: 'rebalance', expectBand: 'B',
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: '2026-12' },
   }) },
@@ -154,6 +154,54 @@ const SCENARIOS = [
     expectPost: { lastSwitch: '2026-06', lastRebalance: null, spxGapSince: null },
     expectNotes: ['非季度末（2026-11），5pp 权重带本月不检查'],
   }) },
+  // S16–S18：满仓期换档只动两只（手册第五章第 4 步「红利、标普、黄金这一腿不动」
+  //   + 第七章「切换卖出 A500 得到的钱只能进国债」）。红利超配 40% 也必须在换档月冻结。
+  { name: 'S16 满仓期 S→N：只卖 A500 买国债，红利超配不动', ...scenario({
+    positions: [57566, 37700, 11538, 6770, 0, 0], cash: 0,
+    band: 'S', lastSwitch: '2026-01', spxGapSince: null,
+    pe: 11.5, review: '2026-11', iopv: 2.86,
+    expect: [['A500', '卖出', 18800], ['BOND', '买入', 100]],
+    expectMode: 'switch', expectBand: 'N',
+    expectPost: { lastSwitch: '2026-11', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['只动 A500 与国债', '买不进的部分停短融 511360'],
+  }) },
+  { name: 'S17 满仓期 N→B：只卖国债买 A500', ...scenario({
+    positions: [57566, 18850, 11538, 6770, 223, 0], cash: 0,
+    band: 'N', lastSwitch: '2026-01', spxGapSince: null,
+    pe: 9.5, review: '2026-11', iopv: 2.86,
+    expect: [['BOND', '卖出', 100], ['A500', '买入', 12600]],
+    expectMode: 'switch', expectBand: 'B',
+    expectPost: { lastSwitch: '2026-11', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['只动 A500 与国债'],
+  }) },
+  // S18：国债一手约 1.35 万，12 万账户的 5pp 只有 6,000 元 → 整手卖不动 → 不许假成交
+  { name: 'S18 满仓期 N→B：国债不足一手卖不动', ...scenario({
+    positions: [30197, 11310, 6923, 4062, 134, 0], cash: 0,
+    band: 'N', lastSwitch: '2026-01', spxGapSince: null,
+    pe: 9.5, review: '2026-11', iopv: 2.86,
+    expect: [], expectMode: null, expectBand: 'B',
+    expectPost: { lastSwitch: '2026-01', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['整手约束下本月卖不动'],
+  }) },
+  // S19–S20：冷却按手册第五章第 3 步的纯间隔口径——**任何**换档都要距上次切换满 6 个自然月，
+  //   不分「同向 / 反向」。同一条 N→S，只隔 2 个月就挡（S19），满 6 个月才放行（S20）。
+  { name: 'S19 冷却未满 6 个月：同一条换档也挡', ...scenario({
+    positions: [49890, 22100, 11538, 6861, 193, 0], cash: 0,
+    band: 'N', lastSwitch: '2026-09', spxGapSince: null,
+    pe: 13.5, review: '2026-11', iopv: 2.86,
+    expect: [], expectMode: null, expectBand: 'N',
+    expectPost: { lastSwitch: '2026-09', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['距上次切换仅 2 个月', '本月仍按中性档执行'],
+  }) },
+  { name: 'S20 满 6 个自然月：换档放行', ...scenario({
+    positions: [49890, 22100, 11538, 6861, 193, 0], cash: 0,
+    band: 'N', lastSwitch: '2026-05', spxGapSince: null,
+    pe: 13.5, review: '2026-11', iopv: 2.86,
+    expect: [['A500', '卖出', 22100], ['BOND', '买入', 100]],
+    expectMode: 'switch', expectBand: 'S',
+    expectPost: { lastSwitch: '2026-11', lastRebalance: null, spxGapSince: null },
+    expectNotes: ['只动 A500 与国债'],
+  }) },
 ];
 
 // ---------------------------------------------------------------- 连续性链（P0-4 缺口计时）
@@ -211,9 +259,16 @@ async function main() {
   const { buildDecision } = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
 
   let failed = 0;
+  // 深比较时把对象 key 排序，避免 post 字段顺序影响断言（新增进度字段时不用改 18 处期望值）。
+  const deepSort = (value) => (Array.isArray(value)
+    ? value.map(deepSort)
+    : (value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, deepSort(value[key])]))
+      : value));
+  const stable = (value) => JSON.stringify(deepSort(value));
   const compare = (name, jsOut, expected, noteCheck = null) => {
     const problems = [];
-    if (expected && JSON.stringify(jsOut) !== JSON.stringify(expected)) {
+    if (expected && stable(jsOut) !== stable(expected)) {
       problems.push(`JS≠期望\n      js: ${JSON.stringify(jsOut)}\n   期望: ${JSON.stringify(expected)}`);
     }
     if (noteCheck && noteCheck.wants.length) {
