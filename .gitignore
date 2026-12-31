@@ -11,3 +11,6 @@ worker/.wrangler/
 
 # 邮件排版本地预览（渲染 HTML 与截图，不入库）
 .mail-preview/
+
+# 本地回测工程（脚本/数据/报告，只用于离线验证，不入库）
+backtest/

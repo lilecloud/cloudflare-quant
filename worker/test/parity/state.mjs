@@ -201,7 +201,8 @@ async function main() {
     { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
     { d: yesterday.replace(/-/g, ''), p: 13.08 },
   ];
-  const neutralPortfolio = { ...realPortfolio, activeBand: 'N' };
+  // 挂起建议是满仓期语义（建仓期换档直接按目标补齐，无需等确认），必须用 fullPortfolio
+  const neutralPortfolio = { ...fullPortfolio, activeBand: 'N' };
   await kv.put('five_etf:portfolio', JSON.stringify(neutralPortfolio));
   await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: lastReviewSeed }));
   await runFiveEtf(env);
@@ -288,7 +289,7 @@ async function main() {
     { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
     { d: yesterday.replace(/-/g, ''), p: 13.08 },
   ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'N', lastSwitch: null }));
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'N', lastSwitch: null }));
   await kv.put('five_etf:state', JSON.stringify({
     lastReviewMonth: lastReviewSeed, pendingBand: 'S', pendingSince: lastReviewSeed,
   }));
@@ -368,7 +369,7 @@ async function main() {
   // ── 4h. N1②（日更兜底）：建议后 PE 反转回当前档 → 日更清空挂起建议
   await wipe();
   globalThis.__peHistory = [{ d: yesterday.replace(/-/g, ''), p: 13.4 }];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
   await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: currentMonth, pendingBand: 'B', pendingSince: shiftMonth(currentMonth, -2) }));
   await runFiveEtf(env);
   {
@@ -384,7 +385,7 @@ async function main() {
     { d: `${prevMonth.replace('-', '')}30`, p: 13.4 },
     { d: yesterday.replace(/-/g, ''), p: 13.4 },
   ];
-  await kv.put('five_etf:portfolio', JSON.stringify({ ...realPortfolio, activeBand: 'S' }));
+  await kv.put('five_etf:portfolio', JSON.stringify({ ...fullPortfolio, activeBand: 'S' }));
   await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: shiftMonth(currentMonth, -3) }));
   await runFiveEtf(env); // 月检 shiftMonth(currentMonth,-2)：建议 B → pendingBand=B
   {

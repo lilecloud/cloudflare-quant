@@ -35,24 +35,24 @@ const SCENARIOS = [
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
     band: 'N', lastSwitch: '2026-08', spxGapSince: null,
     pe: 13.4, review: '2026-11', iopv: 2.86,
-    expect: [['A500', '买入', 100], ['GOLD', '买入', 2600], ['RED', '买入', 12400], ['SPX', '买入', 1300]],
+    expect: [['A500', '买入', 2800], ['GOLD', '买入', 2600], ['PARK', '卖出', 100], ['RED', '买入', 12400], ['SPX', '买入', 4600]],
     expectMode: 'deploy', expectBand: 'N',
     expectPost: { lastSwitch: '2026-08', lastRebalance: null, spxGapSince: null },
-    expectNotes: ['冷却期 6 个月', '建仓期（总市值 82429 元 < 10 万）'],
+    expectNotes: ['冷却期 6 个月', '建仓期（总市值 82429 元 < 10 万）', '账户现金不足，卖出短融'],
   }) },
   { name: 'S2 S→B 切换', ...scenario({
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
     band: 'S', lastSwitch: '2026-01', spxGapSince: null,
     pe: 9.5, review: '2026-11', iopv: 2.86,
-    expect: [['RED', '买入', 12400], ['GOLD', '买入', 2600], ['SPX', '买入', 1300], ['A500', '买入', 100]],
-    expectMode: 'switch', expectBand: 'B',
+    expect: [['A500', '买入', 2800], ['GOLD', '买入', 2600], ['PARK', '卖出', 100], ['RED', '买入', 12400], ['SPX', '买入', 4600]],
+    expectMode: 'deploy', expectBand: 'B',
     expectPost: { lastSwitch: '2026-11', lastRebalance: null, spxGapSince: null },
   }) },
   { name: 'S3 建仓期：季末不走权重带、直接按目标补齐', ...scenario({
     positions: [8300, 4700, 100, 100, 100, 100], cash: 40000,
     band: 'S', lastSwitch: '2026-01', spxGapSince: null,
     pe: 13.6, review: '2026-09', iopv: 2.86,
-    expect: [['A500', '卖出', 4700], ['GOLD', '买入', 2600], ['RED', '买入', 12400], ['SPX', '买入', 3200]],
+    expect: [['A500', '卖出', 4700], ['GOLD', '买入', 2600], ['PARK', '卖出', 100], ['RED', '买入', 12400], ['SPX', '买入', 4600]],
     expectMode: 'deploy', expectBand: 'S',
     expectPost: { lastSwitch: '2026-01', lastRebalance: null, spxGapSince: null },
     expectNotes: ['建仓期（总市值 82429 元 < 10 万）'],
@@ -61,7 +61,7 @@ const SCENARIOS = [
     positions: [100700, 75400, 4600, 13500, 100, 500], cash: 30000,
     band: 'B', lastSwitch: '2026-06', spxGapSince: null,
     pe: 9.7, review: '2026-12', iopv: 2.5243,
-    expect: [['RED', '买入', 8100], ['GOLD', '买入', 1100], ['SPX', '买入', 4000], ['A500', '买入', 100]],
+    expect: [['A500', '买入', 6000], ['GOLD', '买入', 1100], ['PARK', '卖出', 200], ['RED', '买入', 8100], ['SPX', '买入', 8300]],
     expectMode: 'rebalance', expectBand: 'B',
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: '2026-12' },
   }) },
@@ -69,7 +69,7 @@ const SCENARIOS = [
     positions: [100700, 75400, 4600, 13500, 300, 300], cash: 10000,
     band: 'N', lastSwitch: '2026-06', spxGapSince: '2026-08',
     pe: 11.5, review: '2026-12', iopv: 2.86,
-    expect: [['A500', '卖出', 36100], ['RED', '买入', 4100], ['GOLD', '买入', 500], ['SPX', '买入', 14900]],
+    expect: [['A500', '卖出', 36100], ['BOND', '买入', 100], ['GOLD', '买入', 500], ['PARK', '卖出', 300], ['RED', '买入', 4100], ['SPX', '买入', 19400]],
     expectMode: 'rebalance', expectBand: 'N',
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: null },  // 缺口被补上 → 自动清空
   }) },
@@ -77,7 +77,7 @@ const SCENARIOS = [
     positions: [57600, 37700, 15400, 13500, 600, 300], cash: 0,
     band: 'B', lastSwitch: '2026-06', spxGapSince: null,
     pe: 11.8, review: '2026-12', iopv: 2.86, emergency: true,
-    expect: [['GOLD', '卖出', 800], ['BOND', '卖出', 400], ['RED', '买入', 36800], ['SPX', '买入', 3300]],
+    expect: [['A500', '买入', 25200], ['BOND', '卖出', 400], ['GOLD', '卖出', 800], ['PARK', '卖出', 300], ['RED', '买入', 36800], ['SPX', '买入', 6200]],
     expectMode: 'emergency', expectBand: 'B',
     expectPost: { lastSwitch: '2026-06', lastRebalance: '2026-12', spxGapSince: null },
   }) },
@@ -115,7 +115,7 @@ const SCENARIOS = [
     expectPost: { lastSwitch: '2026-06', lastRebalance: null, spxGapSince: null },
     expectNotes: ['建仓期：可投入金额摊到各腿都不足一手，本月不交易'],
   }) },
-  // S11：极小持仓档位切换，各腿都不足一手 → traded=0 → 必须降级为无单，
+  // S11：极小持仓档位切换，各腿都不足一手 → 建仓期摊不开 → 必须降级为无单，
   //      否则空单的 switch 会误写 lastSwitch、白占 6 个月冷却。
   { name: 'S11 极小持仓切换不足一手（防空单误记切换）', ...scenario({
     positions: [100, 50, 100, 0, 0, 0], cash: 0,
@@ -123,7 +123,7 @@ const SCENARIOS = [
     pe: 9.5, review: '2026-11', iopv: 2.86,
     expect: [], expectMode: null, expectBand: 'B',
     expectPost: { lastSwitch: null, lastRebalance: null, spxGapSince: null },
-    expectNotes: ['按最小交易额规则本月不做'],
+    expectNotes: ['建仓期：可投入金额摊到各腿都不足一手，本月不交易'],
   }) },
   // S12–S14：缺口停放的「一手金额降级链」（用户约定：钱要流向国债时，
   //   不足一手国债 → 改停短融；不足一手短融 → 留现金）

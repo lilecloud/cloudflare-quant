@@ -164,6 +164,28 @@ export function calcOrders(
     cashAvail += amount * (1 - COST);
     orders.push({ leg, code: LEG_INFO[leg].code, name: LEG_INFO[leg].name, side: '卖出', shares: lots * LOT, price: quotes.prices[leg], amount: Math.round(amount * 100) / 100 });
   }
+
+  // ⑥.5 短融＝现金（用户约定）：账户现金 = 场内短融 511360 + 券商余额理财，两者都是随时可用的钱，
+  // PARK 只是这笔现金的存放形式，不是第六条目标腿。买单资金不够时，从 PARK 按整手卖出补足；
+  // 卖出后把 PARK 目标压到「卖出后余额」，否则下个月月检会把它判成低配又买回来，变成来回摩擦。
+  const buyNeed = BUY_PRIORITY.filter((leg) => leg !== 'PARK')
+    .reduce((sum, leg) => sum + Math.max(0, wanted[leg] - marketValue[leg]), 0);
+  if (buyNeed > cashAvail && marketValue.PARK > 0) {
+    const parkPrice = quotes.prices.PARK;
+    const parkLots = Math.floor(Math.min(buyNeed - cashAvail, marketValue.PARK) / parkPrice / LOT);
+    if (parkLots > 0) {
+      const parkShares = parkLots * LOT;
+      const parkAmount = parkShares * parkPrice;
+      cashAvail += parkAmount * (1 - COST);
+      orders.push({
+        leg: 'PARK', code: LEG_INFO.PARK.code, name: LEG_INFO.PARK.name, side: '卖出',
+        shares: parkShares, price: parkPrice, amount: Math.round(parkAmount * 100) / 100,
+      });
+      wanted.PARK = marketValue.PARK - parkAmount;
+      notes.push(`账户现金不足，卖出短融 ${parkShares} 份（约 ${Math.round(parkAmount)} 元）补足买款；短融按现金管理，随时可取`);
+    }
+  }
+
   for (const leg of BUY_PRIORITY) {
     const diff = wanted[leg] - marketValue[leg];
     if (diff <= 0) continue;
@@ -185,7 +207,7 @@ export function calcOrders(
     }
   }
   if ((mode === 'switch' || mode === 'deploy') && cashAvail > MIN_TRADE) {
-    notes.push(`剩余现金 ${Math.round(cashAvail)} 元不足一手短融（${Math.round(quotes.prices.PARK * LOT)} 元），留现金或做 1 天期国债逆回购`);
+    notes.push(`剩余现金 ${Math.round(cashAvail)} 元不足一手短融（${Math.round(quotes.prices.PARK * LOT)} 元），转入券商余额理财（自动计息、随时可用）`);
   }
 
   return { orders, notes, wanted, traded };
@@ -296,11 +318,17 @@ export function buildDecision(
   //   满仓期：季末 5pp 权重带 + 日更 10pp 非月末例外。
   const deployPhase = values.total > 0 && values.total < MIN_TOTAL_FOR_DEPLOY;
   let mode: 'switch' | 'rebalance' | 'emergency' | 'deploy' | null = null;
-  if (!emergencyOnly && changedBand && !blocked) mode = 'switch';
-  if (mode === null && deployPhase) {
+  // 建仓期优先 deploy，不能被 switch 抢走：建仓期本来就没有「刚切换就反悔」的问题
+  // （有钱就按目标补、没钱就等），而 switch 受 3,000 门槛与「国债一手约 1.35 万」的
+  // 颗粒度限制，4~5 万的账户一次换档常常连一手都调不动，档位切了钱却没动。
+  // 冷却仍然有效：blocked 时 activeBand 保持当前档，deploy 就按当前档补齐。
+  if (deployPhase) {
     mode = 'deploy';
     notes.push(`建仓期（总市值 ${Math.round(values.total)} 元 < ${Math.round(MIN_TOTAL_FOR_DEPLOY / 10000)} 万）：按${BAND_NAMES[activeBand]}目标权重补齐各腿，不设 5pp 权重带、不计算偏离`);
-  } else if (mode === null && values.total > 0) {
+  } else if (!emergencyOnly && changedBand && !blocked) {
+    mode = 'switch';
+  }
+  if (mode === null && values.total > 0) {
     // 满仓期才计算偏离（建仓期不计算 pp）
     const maxDeviation = Math.max(
       ...(Object.keys(targets) as Array<keyof typeof targets>).map(
@@ -355,8 +383,11 @@ export function buildDecision(
   }
 
   // 状态回写（对齐 five_leg.py 的 _post：在最小交易额降级之后计算，避免把未成交的 switch 记成 lastSwitch）
+  // 建仓期的 deploy 若真的换了档（changedBand 且未被冷却挡住、且有单落地），同样算「档位已变」，
+  // 否则 lastSwitch 永远不更新，冷却期在建仓期就等于不存在，PE 在临界带反复时会来回买卖。
+  const switchedThisRun = mode === 'switch' || (mode === 'deploy' && changedBand && !blocked && !emergencyOnly);
   const post = {
-    lastSwitch: mode === 'switch' ? reviewMonth : portfolio.lastSwitch,
+    lastSwitch: switchedThisRun ? reviewMonth : portfolio.lastSwitch,
     lastRebalance: mode === 'rebalance' || mode === 'emergency' ? reviewMonth : portfolio.lastRebalance,
     spxGapSince: gapSince,
   };
