@@ -4,6 +4,7 @@
 export interface NotifyEnv {
   RESEND_API_KEY?: string;
   ALERT_TO?: string;
+  MAIL_TO?: string;
   ALERT_FROM?: string;
 }
 
@@ -15,7 +16,8 @@ export interface EmailMessage {
   text?: string;
 }
 
-export const DEFAULT_TO = 'lile_0126@126.com';
+// 收件人一律来自环境变量 / secret（ALERT_TO），仓库里不放任何邮箱：
+// 这是公开仓库，个人联系方式不进代码。
 export const DEFAULT_FROM = 'onboarding@resend.dev';
 
 /**
@@ -27,7 +29,12 @@ export async function sendEmail(message: EmailMessage, env: NotifyEnv): Promise<
     console.log('[notify] 未配置 RESEND_API_KEY，跳过邮件：', message.subject);
     return false;
   }
-  const to = env.ALERT_TO || DEFAULT_TO;
+  // MAIL_TO（secret）优先，兼容旧的 ALERT_TO 绑定；两者都没配就跳过发送。
+  const to = env.MAIL_TO || env.ALERT_TO;
+  if (!to) {
+    console.error('[notify] 未配置 ALERT_TO，跳过邮件：', message.subject);
+    return false;
+  }
   const from = env.ALERT_FROM || DEFAULT_FROM;
   const body: Record<string, unknown> = { from, to, subject: message.subject };
   // HTML 与纯文本同时给出（multipart/alternative）：支持 HTML 的客户端看排版，

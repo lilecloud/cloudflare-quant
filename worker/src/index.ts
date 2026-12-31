@@ -9,6 +9,7 @@ interface Env {
   MONITOR_KV: KVNamespace;
   RESEND_API_KEY?: string;
   ALERT_TO?: string;
+  MAIL_TO?: string;
   ALERT_FROM?: string;
   HEALTHCHECK_URL?: string;
 }

@@ -10,7 +10,9 @@ compatibility_date = "2025-04-01"
 crons = ["0 12 * * 1-5"]
 
 [vars]
-ALERT_TO = "lile_0126@126.com"
+# ALERT_TO（收件人邮箱）不放这里：公开仓库，个人联系方式必须用 secret 配
+#   cd worker && npx wrangler secret put ALERT_TO
+# ALERT_FROM 未设时用 Resend 默认的 onboarding@resend.dev
 
 [[kv_namespaces]]
 binding = "PE_HISTORY"

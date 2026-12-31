@@ -126,7 +126,7 @@ worker/
 - 窄屏用 `hideOnSmall` 隐藏次要列（持仓表隐藏「市值」、下单表隐藏「参考价」），保留「当前/目标/偏离」决策列。改表格列数后必须复核 342px 可用宽度（390 视口 − 20 页边距 − 28 卡片内边距）内不溢出。
 - **`sendFiveEtfEmail(subject, text, env, html?)` 的参数顺序不可改**：对拍桩 `worker/test/parity/stubs/notify.mjs` 按 `(subject, text)` 签名替换，且 `state.mjs` 只断言 subject 文案，故邮件标题字符串也不要随意改。
 - outbox（`core/src/notify/outbox.ts`）：先写 `mail:pending:<eventKey>`，发送成功才写 `mail:sent:<eventKey>`（TTL 400 天）并删待发，保证中途失败不丢信、同一事件永不重复发。
-- secret：`RESEND_API_KEY`（`cd worker && npx wrangler secret put RESEND_API_KEY`）；vars：`ALERT_TO` / `ALERT_FROM`。
+- secret：`RESEND_API_KEY`、`MAIL_TO`（收件人邮箱）——都用 `cd worker && npx wrangler secret put <NAME>` 配。`ALERT_FROM` 可选（不配用 Resend 默认 `onboarding@resend.dev`）。**收件邮箱绝不写进仓库**；`core/src/notify/send.ts` 读 `MAIL_TO || ALERT_TO`，缺失时只记日志不发信。
 - 邮件里的页面链接**不带口令**（`?k=` 绝不写进邮件），用户浏览器已有 cookie。
 - 本地看排版：用 miniflare 渲染真实决策结果落 HTML，再用 Chrome headless 截图。注意 **headless 最小视口宽 500**，`--window-size=390` 会渲染 500 再裁切、造成「溢出」假象；要验证窄屏就把断点临时抬高并量各 table 在 342px 容器里的 `scrollWidth`。
 - **手动重跑监控**：`GET https://quant.lile-0126.workers.dev/__run`（worker 的 fetch 入口，返回各规则 value/signal/detail；国内需走代理访问 workers.dev）。等价于一次 cron，会写 `results` KV。
@@ -172,7 +172,7 @@ worker/
 - 首次运行（无 activeBand）自动按 PE 数值初始化档位并发初始化邮件；持仓未录入前 status=needs_setup、无清单。
 - 持仓配置在 `/five-etf` 页面维护，**默认只读展示**：点卡片右上「编辑」才进表单，保存前弹二次确认并列出改动 diff（**只比份额与现金**）。**档位不是用户输入**：`activeBand / lastSwitch / lastRebalance / spxGapSince` 全部由引擎写，页面只提交 `positions + cash`；页面上「本月执行清单」一张表给出 现状占比 / 目标占比 / 现在份额 / 调整份数 / 调整后份额（成交后份额直接照最后一列填回）。相关 id（`btn-edit` / `portfolio-view` / `portfolio-view-tbody` / `portfolio-view-meta` / `portfolio-form` / `plan-tbody` / `confirm-mask` / `btn-confirm-ok`）不要改名，`form` 元素始终留在 DOM 里只切 `hidden`，否则 `collectForm()` 读不到值。策略只出建议清单，不自动下单。
 - **现金口径（用户约定）**：用户把所有可用现金都停在短融 511360（PARK 腿），因此 `portfolio.cash` 恒为 **0**。`portfolioValue` 的 total = 各腿市值 + cash，短融已计入市值，再填 cash 会重复计一次、把买入金额算虚。录入/改持仓时不要凭截图猜一个现金数。
-- **短融＝现金的存放形式，不是第六条目标腿（v3.14，用户约定）**：`TARGETS` 里没有 PARK，PARK 只是「现金放在哪」。`calcOrders` 在卖单之后、买单之前有一段 **⑥.5**：把 `BUY_PRIORITY`（剔除 PARK）的买入总需求与 `cashAvail` 相比，不够就从 PARK 按整手卖出补足，并把 `wanted.PARK` 压到「卖出后余额」——**这一行不能省**，否则下个月月检会把 PARK 判成低配又买回来，变成来回摩擦。改动前 PARK 目标恒等于「当前市值 + 新停放的钱」，只进不出，钱一旦停进短融就再也买不回任何腿（回测：同样 10 万、10.6 年，只成交 1 笔、年化 3.13%；修复后 83 笔、年化 9.83%）。
+- **短融＝现金的存放形式，不是第六条目标腿（v3.14，用户约定）**：`TARGETS` 里没有 PARK，PARK 只是「现金放在哪」。**口径：占比与决策的分母都是「总资产」（五腿市值 + 短融 + 券商余额理财），短融必须计入**——目标权重合计 100% 就是按含现金的总资产算，短融的钱靠买入优先级逐步投出（剔除它会让钱永远卡在短融，等于复活「只进不出」）。展示上 PARK 行的目标列固定显示 0.0%（现金池），页面底部有一句分母口径说明。`calcOrders` 在卖单之后、买单之前有一段 **⑥.5**：把 `BUY_PRIORITY`（剔除 PARK）的买入总需求与 `cashAvail` 相比，不够就从 PARK 按整手卖出补足，并把 `wanted.PARK` 压到「卖出后余额」——**这一行不能省**，否则下个月月检会把 PARK 判成低配又买回来，变成来回摩擦。改动前 PARK 目标恒等于「当前市值 + 新停放的钱」，只进不出，钱一旦停进短融就再也买不回任何腿（回测：同样 10 万、10.6 年，只成交 1 笔、年化 3.13%；修复后 83 笔、年化 9.83%）。
 - 不足一手短融的余钱（< 约 11,437 元）不再提示「做逆回购」，而是 **转入券商余额理财**（自动计息、T+0），引擎不为它建腿：`portfolio.cash` 就是它。短融卖出资金当日可用，同一天能完成「卖短融 → 买其他腿」。
 - 手动入口：`/__run-five-etf`（重跑策略）、`/__probe`（腾讯接口探活）。心跳：scheduled 结束后 ping `HEALTHCHECK_URL`（secret，失败带 `/fail`）。
 
@@ -206,6 +206,8 @@ npm run parity   # worker/test/parity/run.mjs + state.mjs + pages/test/put-write
 - 数据源第三方公开接口，有变动/限流风险；短期 HTTP 缓存用 `@quant/core` 的 `fetchCached`。
 
 ## 修改约定（重要）
+
+- **这是 GitHub 公开仓库**：任何个人信息、个人数据都不能进代码或文档——邮箱、手机号、真实持仓/账户数字、私有口令、个人 token 一律用 secret / 环境变量。写文档时用占位符（如 `<你的邮箱>`），不要把真实值贴进来。
 
 - 改规则 / 指标 / 信号逻辑时，**必须同步更新本文件 + `README.md`**。
 - 改动要落在对应位置：

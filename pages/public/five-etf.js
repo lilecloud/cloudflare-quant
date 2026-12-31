@@ -88,16 +88,29 @@ function renderLatest(latest, portfolio) {
     const adjCls = o ? (o.side === '买入' ? 'adj-buy' : 'adj-sell') : '';
     const adjTxt = o ? `${o.side === '买入' ? '买' : '卖'}${o.shares}` : '—';
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${esc(info.name)}${leg === 'PARK' ? '<span class="hide-sm">（蓄水池）</span>' : ''}</td>
+    // 短融＝现金池，不是第六条目标腿：目标占比恒 0%（这笔钱要按买入优先级逐步投出去）
+    const targetCell = leg === 'PARK'
+      ? '<span class="muted">0.0%</span>'
+      : fmtPct(latest.targetWeights?.[leg]);
+    tr.innerHTML = `<td>${esc(info.name)}${leg === 'PARK' ? '<span class="hide-sm">（现金池）</span>' : ''}</td>
       <td class="num-r num hide-sm">${info.code}</td>
       <td class="num-r num">${fmtPct(latest.currentWeights?.[leg])}</td>
-      <td class="num-r num">${fmtPct(latest.targetWeights?.[leg])}</td>
+      <td class="num-r num">${targetCell}</td>
       <td class="num-r num">${fmtNum(now, 0)}</td>
       <td class="num-r num ${adjCls}">${adjTxt}</td>
       <td class="num-r num">${fmtNum(o ? after : now, 0)}</td>
       <td class="num-r num hide-sm">${o ? fmtNum(o.price, 3) : '—'}</td>
       <td class="num-r num hide-sm">${o ? fmtNum(o.amount, 0) : '—'}</td>`;
     tbody.appendChild(tr);
+  }
+
+  const foot = $('plan-foot');
+  if (foot) {
+    const parkPct = latest.currentWeights?.PARK;
+    foot.innerHTML = `占比分母＝五腿市值 ＋ 短融 ＋ 券商余额理财的<strong>总资产</strong>（目标占比合计 100%，按同一分母算，可直接和现状比）。`
+      + `短融是现金池、没有目标权重，所以它的钱会按买入优先级（红利→黄金→标普→A500→国债）逐步投出`
+      + (parkPct != null && parkPct > 0.01 ? `；当前 ${fmtPct(parkPct)} 属待投资金，不是超配` : '')
+      + '。';
   }
 
   if (latest.notes && latest.notes.length) {
