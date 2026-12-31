@@ -62,6 +62,8 @@ export const MIN_TRADE = 3000;
 // 达到 10 万后才启用季末 5pp 权重带与非月末 10pp 例外。
 export const MIN_TOTAL_FOR_DEPLOY = 100000;
 export const COOLDOWN_MONTHS = 6;
+/** 待执行建议挂到这个月数就恢复非月末偏离预警（避免长期漏执行却毫无提醒）。 */
+export const PENDING_ALERT_MONTHS = 3;
 // 切换建议挂起超过这个月数仍未确认，就恢复非月末偏离预警（避免用户漏执行后长期没有任何提醒）。
 // 只影响预警抑制，不参与档位/冷却判定，故不影响与 five_leg.py 的对拍口径。
 export const PREM_BUY = 0.02;

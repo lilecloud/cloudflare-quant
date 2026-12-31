@@ -80,6 +80,46 @@ await put({ positions: newPos, cash: 0 });
   check('v3.15 现金正常写入', p.cash === 0, JSON.stringify(p.cash));
 }
 
+// F) v3.16 核心：份额变了 + 有待执行建议 → 确认调仓（档位落地、冷却起算、建议清空）
+await seed();
+const executed = { ...POS, A500: 0, RED: 10600, GOLD: 300 };
+{
+  const res = await put({ positions: executed, cash: 0 });
+  const body = await res.json();
+  const p = await read();
+  const st = JSON.parse(await kv.get('five_etf:state'));
+  check('v3.16 份额变化确认换档：activeBand 落到建议档', p.activeBand === 'B', JSON.stringify(p.activeBand));
+  check('v3.16 份额变化记 lastSwitch=当月', p.lastSwitch === chinaMonth(), `${p.lastSwitch} vs ${chinaMonth()}`);
+  check('v3.16 确认后清空待执行建议', (st.pendingBand ?? null) === null, JSON.stringify(st.pendingBand));
+  check('v3.16 返回 execution.diffs 供页面提示', body.execution?.diffs?.length === 3, JSON.stringify(body.execution?.diffs));
+  check('v3.16 返回 execution.bandApplied', body.execution?.bandApplied === 'B', JSON.stringify(body.execution?.bandApplied));
+}
+
+// G) 份额不变（只改现金）→ 视为未调仓：档位、lastSwitch、建议全部原样
+await seed();
+{
+  const res = await put({ positions: POS, cash: 500 });
+  const body = await res.json();
+  const p = await read();
+  const st = JSON.parse(await kv.get('five_etf:state'));
+  check('v3.16 份额不变不动档位', p.activeBand === 'S', JSON.stringify(p.activeBand));
+  check('v3.16 份额不变不写 lastSwitch', p.lastSwitch === '2026-08', JSON.stringify(p.lastSwitch));
+  check('v3.16 份额不变保留待执行建议', st.pendingBand === 'B', JSON.stringify(st.pendingBand));
+  check('v3.16 份额不变 execution.diffs 为空', (body.execution?.diffs?.length ?? 0) === 0, JSON.stringify(body.execution));
+}
+
+// H) 份额变了但没有待执行建议 → 只更新份额，不碰档位
+await seed();
+await kv.put('five_etf:state', JSON.stringify({ lastReviewMonth: '2026-11', pendingBand: null, pendingSince: null }));
+{
+  const res = await put({ positions: { ...POS, PARK: 500 }, cash: 0 });
+  const body = await res.json();
+  const p = await read();
+  check('v3.16 无建议时改份额不动档位', p.activeBand === 'S', JSON.stringify(p.activeBand));
+  check('v3.16 无建议时不动 lastSwitch', p.lastSwitch === '2026-08', JSON.stringify(p.lastSwitch));
+  check('v3.16 无建议时 bandApplied 为空', body.execution?.bandApplied === null, JSON.stringify(body.execution?.bandApplied));
+}
+
 // E) 非法份额被拒（负数）
 await seed();
 {

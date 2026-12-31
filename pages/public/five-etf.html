@@ -107,6 +107,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
     <div class="muted" id="latest-meta"></div>
     <div class="stat-grid" id="stats" style="margin-top:12px"></div>
     <div class="plan-head" id="plan-head"></div>
+    <div id="pending-line"></div>
     <div id="latest-notes"></div>
     <div class="tbl-wrap" style="margin-top:14px">
       <table>
@@ -118,7 +119,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
         <tbody id="plan-tbody"></tbody>
       </table>
     </div>
-    <div class="hint">档位由策略按沪深 300 PE 自动判定，每月末月检更新；你只在券商成交后回来更新「我的持仓」里的实际份额。</div>
+    <div class="hint">档位由策略按沪深 300 PE 判定（每月末月检）。只有你在券商成交后回填份额，系统才认定「已调仓」；不改份额一律视为未调仓，建议会继续保留。</div>
   </div>
 
   <div class="card" id="card-last-review">
@@ -138,7 +139,7 @@ form input:focus,form select:focus{border-color:var(--accent);box-shadow:0 0 0 3
       <div class="card-title">我的持仓</div>
       <button type="button" class="btn btn-sm" id="btn-edit">编辑</button>
     </div>
-    <div class="muted">成交后只需回来更新各标的实际份额；档位与切换月份由策略维护，不用手填。仅用于提示，不会自动下单。</div>
+    <div class="muted">成交后回来更新各标的实际份额即可，档位与切换月份由系统按份额变化自动判定，不用手填。仅用于提示，不会自动下单。</div>
 
     <!-- 查看态（默认） -->
     <div id="portfolio-view">

@@ -105,6 +105,21 @@ function renderLatest(latest, portfolio) {
   }
 }
 
+// 待执行换档建议：份额没变就不算调仓，这条会一直保留（Worker 每月重提，挂满 3 个月恢复偏离预警）
+function renderPending(state, portfolio) {
+  const el = $('pending-line');
+  if (!el) return;
+  const band = state?.pendingBand;
+  if (!band || band === portfolio?.activeBand) {
+    el.innerHTML = '';
+    return;
+  }
+  const since = state?.pendingSince ? `（自 ${state.pendingSince} 起）` : '';
+  el.innerHTML = `<div class="warn" style="background:rgba(181,71,8,.12);border-color:rgba(181,71,8,.45);color:#fbbf24">
+    ⏳ <strong>待执行：建议换档「${esc(BAND_CN[band] ?? band)}」${esc(since)}</strong><br>
+    照上表在券商成交后回填份额，才算真正调仓；不更新份额视为未调仓，本建议会每月重提。</div>`;
+}
+
 /* ── 卡片3：最近一次月检 ── */
 function renderLastReview(lastReview) {
   const meta = $('last-review-meta');
@@ -262,6 +277,7 @@ async function refresh() {
     const data = await api('/api/five-etf');
     lastPortfolio = data.portfolio;
     lastLatest = data.latest;
+    renderPending(data.state, data.portfolio);
     renderLatest(data.latest, data.portfolio);
     renderLastReview(data.lastReview);
     renderHistory(data.history);
@@ -278,14 +294,23 @@ async function savePortfolio() {
   const hint = $('save-hint');
   btn.disabled = true;
   try {
-    await api('/api/five-etf', {
+    const res = await api('/api/five-etf', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(collectForm()),
     });
     await refresh();
     setMode('view');
-    hint.textContent = '已保存。策略按新份额出下一次清单（日更每天刷新，月检每月末更新档位）。';
+    const ex = res.execution || {};
+    if (ex.diffs && ex.diffs.length) {
+      const parts = ex.diffs.map((d) => `${LEG_INFO[d.leg]?.name ?? d.leg} ${d.delta > 0 ? '+' : ''}${d.delta} 份`);
+      let msg = `已记录成交：${parts.join('、')}。`;
+      if (ex.bandApplied) msg += ` 已确认换档至「${BAND_CN[ex.bandApplied]}」，冷却自 ${ex.month} 起算 6 个月。`;
+      else msg += ' 未涉及档位变更。';
+      hint.textContent = msg;
+    } else {
+      hint.textContent = '已保存（份额无变化，视为未调仓）。';
+    }
   } catch (err) {
     showError('保存失败：' + err.message);
   } finally {
@@ -306,7 +331,7 @@ $('portfolio-form').addEventListener('submit', async (e) => {
     await askConfirm('没有改动', '<div>你提交的份额和当前保存值完全一致，无需保存。</div>');
     return;
   }
-  const ok = await askConfirm('确认保存持仓', `${diffTable(rows)}<div style="margin-top:12px">保存后策略按新份额重新算清单。档位不用你填，引擎按月检自动判定。</div>`);
+  const ok = await askConfirm('确认保存持仓', `${diffTable(rows)}<div style="margin-top:12px">保存后策略按新份额重算清单。份额一旦有变化即视为已按建议成交：建议档位落地、冷却从本月起算；份额不变则视为未调仓。</div>`);
   if (!ok) return;
   await savePortfolio();
 });

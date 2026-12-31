@@ -17,7 +17,7 @@ import {
   renderFiveEtfEmail, renderNoticeEmail,
   // 纯决策层常量与函数
   DEFAULT_PORTFOLIO, BAND_NAMES, TARGETS, LEG_ORDER, LEG_INFO,
-  MIN_TOTAL_FOR_DEPLOY, PREM_BUY, PREM_LIMIT, LOT,
+  MIN_TOTAL_FOR_DEPLOY, PREM_BUY, PREM_LIMIT, LOT, PENDING_ALERT_MONTHS, BUF_LO, BUF_HI,
   buildDecision, classifyPE, calcOrders, formatEmail,
   type Band, type FiveEtfPortfolio, type FiveEtfResult, type Order,
   type QuoteSnapshot, type Leg, type RuntimeState, type PEItem,
@@ -38,6 +38,17 @@ export interface FiveEtfEnv extends NotifyEnv {
 }
 
 const OUTBOX = { pending: MAIL_PENDING, sent: MAIL_SENT };
+
+/**
+ * 待执行建议是否已作废：按数值判档已回到当前执行档，**且不在临界缓冲带**。
+ * 缓冲带（9.90–10.00 / 13.00–13.10）按手册是「本月不动作，等下月再看」，不算作废。
+ * 月检与日更两条路径共用这一判据，避免 PE 在临界带反复时建议被反复作废重建。
+ */
+function suggestionVoided(pe: number, activeBand: Band | null): boolean {
+  if (!activeBand) return false;
+  const inBuffer = (pe >= BUF_LO[0] && pe <= BUF_LO[1]) || (pe >= BUF_HI[0] && pe <= BUF_HI[1]);
+  return !inBuffer && classifyPE(pe, activeBand).band === activeBand;
+}
 
 function peDateOf(item: PEItem): string {
   return /^\d{8}$/.test(item.d)
@@ -200,16 +211,31 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
     result.reviewMonth = candidateReview;
     runtime.lastReviewMonth = candidateReview;
 
-    // v3.15：档位由策略自动判定并落库，不再等用户「确认成交」。
-    // 手册本来就是「档位只在月末月检评估」，所以月检是全系统唯一写档位的地方；
-    // 缓冲带与 6 个月冷却已在 buildDecision 内处理，result.activeBand 就是生效档位。
-    // 用户只需要事后把实际成交的份额填回页面，不再维护任何档位字段。
+    // v3.16：档位不自动落库。执行的唯一凭据是「份额变了」——用户照清单成交后回填份额，
+    // Pages PUT 据此把 activeBand 落到建议档并记 lastSwitch（见 pages/functions/api/five-etf.ts）。
+    // 这里只写引擎自己的进度字段，并把「待执行建议」记进 state 供页面/邮件提示。
     const latestPortfolio = await readPortfolio(kv);
-    latestPortfolio.activeBand = result.activeBand;
-    latestPortfolio.lastSwitch = decision.post.lastSwitch;
     latestPortfolio.lastRebalance = decision.post.lastRebalance;
     latestPortfolio.spxGapSince = decision.post.spxGapSince;
     await writePortfolio(kv, latestPortfolio);
+
+    // 建议作废：候选档已回到当前执行档（PE 反转）且不在缓冲带 → 清空待执行建议
+    if (runtime.pendingBand && suggestionVoided(monthlyPE.p, portfolio.activeBand)) {
+      runtime.pendingBand = null;
+      runtime.pendingSince = null;
+    }
+    // 新建议：pendingSince 只在「新的建议」出现时置位，同一条建议每月重提不刷新挂起月数
+    if (decision.changedBand && !decision.blocked && result.mode === 'switch') {
+      if (runtime.pendingBand !== result.activeBand || !runtime.pendingSince) {
+        runtime.pendingSince = candidateReview;
+      }
+      runtime.pendingBand = result.activeBand;
+    }
+    if (runtime.pendingBand && runtime.pendingSince) {
+      const hung = monthDiff(runtime.pendingSince, candidateReview) ?? 0;
+      const hungText = hung > 0 ? `已挂 ${hung} 个月` : '本月新提出';
+      result.notes.push(`建议换档「${BAND_NAMES[runtime.pendingBand]}」${hungText}：份额未更新前不视为调仓，不计冷却、月检会继续重提`);
+    }
     await writeState(kv, runtime);
     await writeLastReview(kv, result); // P1-4：月检清单不被次日覆盖
     await appendHistory(kv, result);
@@ -220,7 +246,7 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
         formatEmail(result, candidateReview), renderFiveEtfEmail(result, candidateReview, 'review'));
     }
   } else {
-    // 日常：仅展示 + 非月末单腿偏离例外（档位只在月检变，日更沿用当前档）
+    // 日常：仅展示 + 非月末单腿偏离例外（档位只在月检变，日更沿用当前执行档）
     const displayDecision = buildDecision(portfolio, quote, latestPE.p, peDate, currentMonth, true);
     const display = displayDecision.result;
     result = display;
@@ -235,13 +261,27 @@ export async function runFiveEtf(env: FiveEtfEnv): Promise<FiveEtfResult> {
       portfolio.spxGapSince = displayDecision.post.spxGapSince;
     }
 
-    if (portfolio.activeBand) {
+    // 待执行建议作废兜底：月检要到下月 PE 出现才审核上月，期间靠日更及时清掉过时建议
+    if (runtime.pendingBand && suggestionVoided(latestPE.p, portfolio.activeBand)) {
+      runtime.pendingBand = null;
+      runtime.pendingSince = null;
+      await writeState(kv, runtime);
+    }
+    // 待执行建议期间抑制非月末偏离预警；但挂满 PENDING_ALERT_MONTHS 仍未执行就要恢复提醒
+    const pendingMonths = runtime.pendingSince ? monthDiff(runtime.pendingSince, currentMonth) : null;
+    const pendingStale = pendingMonths !== null && pendingMonths >= PENDING_ALERT_MONTHS;
+    if (portfolio.activeBand && (!runtime.pendingBand || pendingStale)) {
       const emergency = buildDecision(portfolio, quote, latestPE.p, peDate, currentMonth, true);
       const deviated = Object.keys(emergency.result.targetWeights).filter((leg) =>
         Math.abs((emergency.result.currentWeights[leg as Leg] ?? 0) - (emergency.result.targetWeights[leg as Leg] ?? 0)) >= 0.10,
       );
       if (emergency.result.totalValue >= MIN_TOTAL_FOR_DEPLOY && deviated.length > 0 && emergency.result.mode === 'emergency') {
         result = emergency.result;
+        if (pendingStale) {
+          result.notes.push(
+            `建议换档已挂 ${pendingMonths} 个月仍未回填成交份额（≥ ${PENDING_ALERT_MONTHS} 个月），恢复非月末偏离预警；账户仍按「${BAND_NAMES[portfolio.activeBand]}」执行`,
+          );
+        }
         const signature = deviated.sort().join(',');
         if (signature !== runtime.lastEmergencySignature) {
           await sendOrQueue(env, `emergency:${quote.asOf}:${signature}`, '五腿组合｜非月末单腿偏离预警',
