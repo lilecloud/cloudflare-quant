@@ -148,7 +148,7 @@ AGENTS.md
 git config core.hooksPath .githooks
 ```
 
-CI 需要两个 repo secret：`CLOUDFLARE_API_TOKEN`（Workers Scripts:Edit + Pages:Edit）、`CLOUDFLARE_ACCOUNT_ID`。workflow 见 `.github/workflows/deploy.yml`，任何来源的 tag 推送都会触发（网页打 tag 也算）。
+CI 需要 repo secret `CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限；**secret 名就是 `CF_TOKEN`**）。account id 已在 workflow 里回退为本账户值，一般不用单独配。workflow 见 `.github/workflows/deploy.yml`，任何来源的 tag 推送都会触发（网页打 tag 也算）。
 
 手动部署：
 

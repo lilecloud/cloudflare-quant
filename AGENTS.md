@@ -41,7 +41,7 @@ scripts/deploy-all.sh v3.9         # 应急手动部署：测试 → Worker → 
 
 - **本地门禁**：`.githooks/pre-push` 检测到 `refs/tags/v*` 就跑 `npm run parity`；**失败则阻止推送**（`exit 1`）。每台机器启用一次：`git config core.hooksPath .githooks`；没设过的机器没有本地门禁，但 CI 仍会拦。
 - **CI 部署**：`.github/workflows/deploy.yml` 由 `push: tags: v*`（以及手动 `workflow_dispatch`）触发：`npm ci` → `npm run parity` → `wrangler deploy`（worker/）→ `wrangler pages deploy public --project-name quant`（pages/）。
-- **CI 需要的两个 repo secret**：`CLOUDFLARE_API_TOKEN`（需 Workers Scripts:Edit + Pages:Edit 权限）、`CLOUDFLARE_ACCOUNT_ID`。缺任一个，部署步骤会失败，测试步骤仍会跑。
+- **CI 需要的 repo secret**：`CF_TOKEN`（Cloudflare API Token，需 Workers Scripts:Edit + Pages:Edit 权限）。**secret 名就叫 `CF_TOKEN`，不是 `CLOUDFLARE_API_TOKEN`**。account id 默认在 workflow 里回退到本账户值，可用同名 secret `CLOUDFLARE_ACCOUNT_ID` 覆盖（一般不必）。缺 `CF_TOKEN` 时部署步骤失败，测试步骤仍会跑。
 - CI 的优势是**任何来源的 tag 推送都会部署**（网页上打 tag、换机器、`git push --tags` 都算），不再依赖某台机器设过 hooksPath。本地 hook 只是给人看的快反馈，CI 才是权威门禁。
 - 应急手动部署（CI 不可用时）：`scripts/deploy-all.sh <tag>`，同样先跑测试再部署；脚本内部 `unset` 所有 proxy 变量——`wrangler` 走代理必 `fetch failed`，而 `git push` 需要代理，两者在同一过程里冲突，只能由脚本显式处理。
 - 临时跳过本地门禁：`SKIP_TESTS=1 git push origin v3.9`（不推荐，CI 仍会跑测试）。

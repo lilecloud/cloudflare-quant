@@ -37,8 +37,10 @@ jobs:
       - name: 部署 Worker（cron）
         working-directory: worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # token 的 secret 名是 CF_TOKEN；account id 允许用 secret 覆盖，
+          # 未配置时回退到本账户 id（账户标识不是凭据，与 wrangler.toml 里的 KV id 同级）。
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'cc00a61e24feab45d2e268be8bfc9fc1' }}
         run: npx wrangler deploy
 
       # 必须在 pages/ 目录执行：wrangler 才会编译上传 functions/（API 与口令门），
@@ -46,6 +48,6 @@ jobs:
       - name: 部署 Pages（页面 + API + 口令门）
         working-directory: pages
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'cc00a61e24feab45d2e268be8bfc9fc1' }}
         run: npx wrangler pages deploy public --project-name quant --commit-dirty=true
