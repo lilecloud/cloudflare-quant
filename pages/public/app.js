@@ -1,13 +1,25 @@
 // 指数估值页：加载 /api/indexes 并渲染估值卡片。
 
+/** 复用 <head> 里的预取（同路径、只取一次）；已用过或路径不符则返回 null。
+ *  预取 promise 失败时 resolve 成 null，调用方要回退自己再发一次。 */
+function takeBoot(path) {
+  const b = window.__boot;
+  if (!b || b.path !== path) return null;
+  window.__boot = null;
+  return b.res;
+}
+
 function loadIndexes() {
   const loadingEl = document.getElementById('idxLoading');
   const errorEl = document.getElementById('idxError');
   loadingEl.style.display = 'block';
   errorEl.style.display = 'none';
 
-  fetch('/api/indexes')
-    .then(res => res.json())
+  (takeBoot('/api/indexes') || fetch('/api/indexes'))
+    .then(res => {
+      if (!res) throw new Error('预取失败，请刷新重试');
+      return res.json();
+    })
     .then(data => {
       if (data.error) {
         errorEl.textContent = data.error;

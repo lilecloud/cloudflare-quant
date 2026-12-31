@@ -1,0 +1,14 @@
+# 静态资源配置：浏览器本地缓存 7 天，CDN 不缓存（private）。
+#
+# 为什么一律 private：
+#   整站由 functions/_middleware.ts 的口令门保护，是唯一访问控制。
+#   若这里写成 public，边缘可能缓存静态资源并被未鉴权请求命中，等于绕过口令门。
+#
+# HTML 不在此列，继续走 must-revalidate：改版后立刻能看到新页面。
+# 改 theme.css 或换图标后，若浏览器仍显示旧版，强刷一次（Cmd/Ctrl+Shift+R）。
+
+/theme.css
+  Cache-Control: private, max-age=604800
+
+/*.png
+  Cache-Control: private, max-age=604800

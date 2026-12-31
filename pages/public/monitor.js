@@ -4,12 +4,26 @@ let rules = [];
 // 指标科普文案由 /api/rules 随规则一起下发（唯一来源 @quant/core 的 INDICATOR_DOCS）。
 let docs = {};
 
+/** 复用 <head> 里的预取（同路径、只取一次）；已用过或路径不符返回 null。 */
+function takeBoot(path) {
+  const b = window.__boot;
+  if (!b || b.path !== path) return null;
+  window.__boot = null;
+  return b.res;
+}
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 
 async function api(path, opts) {
-  const res = await fetch(path, opts);
+  let res = null;
+  // 只对首屏那次 GET 复用 <head> 的预取；带 opts（POST/PUT）或路径不符一律自己发
+  if (!opts) {
+    const boot = takeBoot(path);
+    if (boot) res = await boot;
+  }
+  if (!res) res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
