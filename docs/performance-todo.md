@@ -30,24 +30,28 @@
 - 后端不慢：`getFiveEtfView` 已是 `Promise.all` 并行读 5 个 KV key，一次往返。
 - `/__run`（完整监控：拉中证 xlsx + 东财国债 + 算 2 条规则 + 写 KV）墙钟 4.2 s，CPU 部分远低于免费版 10 ms 上限（否则会 `1102`）；`/__probe` 墙钟 0.69–0.88 s，与纯网络 RTT 同量级。
 
-## 二、待办（按收益排序）
+## 二、已完成（v3.19 发布）
 
-### P1　icon 缩到 128 px
+四项在 v3.19 一起上线，实测结果写在各项末尾。
+
+### ✅ P1　icon 缩到 128 px
 
 - 现状：`icon.png` 256×256 / 121 KB，页面只按 40 px 显示（2× 屏 80 px）。
 - 做法：导出 128×128（约 30 KB）覆盖 `icon.png`；`apple-touch-icon.png` 保持 180（只在 iOS 加主屏时拉，不进首屏）。
 - 收益：首屏少 ~91 KB，移动网络约 0.1–0.3 s。
 - 风险：无。3× 屏（120 px）略软，可接受。
+- 结果：121 KB → 34.3 KB（线上 `/icon.png` size=34 340 B）。
 
-### P1　首屏预取 API，省一次串行 RTT
+### ✅ P1　首屏预取 API，省一次串行 RTT
 
 - 现状：`HTML 到达 → 解析 → 执行 JS → 才 fetch /api/…`，两跳串行，出数据约 1.5 s。
 - 做法：三页 `<head>` 内联一行 `window.__boot = fetch('/api/xxx', { credentials: 'same-origin' })`；对应 JS 的首次请求复用该 Promise（`api()` 里取一次即置空，避免二次使用同一 Response body）。
 - 收益：五腿页出数据 ~1.5 s → ~0.8 s。**这是四项里最大的**。
 - 风险：若 JS 侧 credentials 与预取不一致会重复请求，必须保持 `same-origin` 且只在首屏 GET 复用；PUT 不得复用。
 - 不要用 `<link rel="preload" as="fetch">` 替代：同源带 cookie 的匹配规则易踩坑，不匹配反而多一次请求。
+- 结果：本地 mock 计数验证，单次打开 `/five-etf` 时 `/api/five-etf` 请求数 = 1（未复用时会是 2）。
 
-### P2　`_headers` 给静态资源加浏览器缓存
+### ✅ P2　`_headers` 给静态资源加浏览器缓存
 
 - 做法：新建 `pages/public/_headers`：
   ```
@@ -61,8 +65,9 @@
 - 收益：7 天内回访不再 revalidate CSS 与图标。
 - 风险：必须用 `private`（CDN 不缓存）。若写成 `public`，静态资源可能被边缘缓存后被未鉴权请求命中，绕过口令门。
 - 注意：改样式后要提醒自己强刷，或临时改文件名。
+- 结果：线上 `/theme.css` 已返回 `cache-control: private, max-age=604800`，`_headers` 在口径门后仍生效。
 
-### P3　消除 CSS 到达前的白闪
+### ✅ P3　消除 CSS 到达前的白闪
 
 - 做法：三页 `<head>` 在 `<link rel="stylesheet">` 之前内联 `html{background:#04070d;color-scheme:dark}`。
 - 收益：首屏不再白闪（体验，不在数字上）。
