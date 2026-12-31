@@ -51,6 +51,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'cc00a61e24feab45d2e268be8bfc9fc1' }}
         # --branch main 不可省：Actions 里是 detached HEAD，wrangler 把 branch 认成 HEAD，
-        # 于是部署成 Preview（只更新预览域名 a59092da.quant-el2.pages.dev，生产域名不动）。
+        # 于是部署成 Preview（只更新预览域名，生产域名 quant-el2.pages.dev 不动）。
         # 显式指定项目生产分支 main，才会落成 Production 部署。
-          run: npx wrangler pages deploy public --project-name quant --branch main --commit-dirty=true
+        run: npx wrangler pages deploy public --project-name quant --branch main --commit-dirty=true
